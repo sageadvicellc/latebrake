@@ -113,8 +113,8 @@ test('a loop of two different copies of a complete call cannot keep the trace al
 
 test('a replacement takes the optional fields of the copy, the first output time and the reasoning length, and its text bytes are the bytes of what is left', () => {
   const { store } = made();
-  recorded(store, { calls: [call('c1', { outcome: gap('not_reported'), firstOutputAt: START + 1100, reasoningChars: 5, response: known('a long reply that will be replaced by a short one') })] });
-  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { firstOutputAt: START + 1200, reasoningChars: 9, response: known('short') })] })), wrote({ trace: 't-session-1', updated: 1 }));
+  recorded(store, { calls: [call('c1', { outcome: gap('not_reported'), firstOutputAt: START + 1100, reasoningChars: 5, response: known('a reply that will be replaced') })] });
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { firstOutputAt: START + 1200, reasoningChars: 9, response: known('a reply that was replaced by a longer one') })] })), wrote({ trace: 't-session-1', updated: 1 }));
   const raw = value(store.person.rawLines('t-session-1'));
   const event = JSON.parse(raw.facts[1] as string) as Record<string, unknown>;
   assert.equal(event['firstOutputAt'], START + 1200);
@@ -177,4 +177,57 @@ test('Codex: a rollout that was cut, and the whole rollout read after it, give o
   const view = value(store.person.readTrace('t-session-1'));
   assert.deepEqual(view.calls[0]?.tokens.output, known(12));
   assert.deepEqual(view.calls[0]?.outcome, known('completed'));
+});
+
+const running = (over: Parameters<typeof call>[1] = {}) => call('c1', { endedAt: gap('not_finished'), outcome: gap('not_finished'), ...over });
+const withOutput = (output: number) => ({ ...call('x').tokens, output: known(output) });
+
+test('S1: an older copy with the same secret in it is not newer: the text is compared after it is redacted, in the bytes that are stored', () => {
+  const { store, time } = made();
+  const secret = `key ${'AKIA'}${'ABCDEFGHIJKLMNOP'} end`;
+  recorded(store, { calls: [running({ response: known(secret), tokens: withOutput(10) })] });
+  time.advance(DAY);
+  assert.deepEqual(store.feed.record(input({ calls: [running({ response: known(secret), tokens: withOutput(5) })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  assert.deepEqual(value(store.person.readTrace('t-session-1')).calls[0]?.tokens.output, known(10));
+  assert.equal(value(store.person.readTrace('t-session-1')).writtenAt, START, 'nothing was written, so the age did not restart');
+});
+
+test('S1b: a text of 300,000 characters that comes again is the same text, not a longer one, so an older copy with it does not replace', () => {
+  const { store } = made();
+  const long = 'word '.repeat(60_000);
+  recorded(store, { calls: [running({ response: known(long), tokens: withOutput(10) })] });
+  assert.deepEqual(store.feed.record(input({ calls: [running({ response: known(long), tokens: withOutput(5) })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  assert.deepEqual(value(store.person.readTrace('t-session-1')).calls[0]?.tokens.output, known(10));
+});
+
+test('S2: a copy with the same end and fewer output tokens is not newer, and what differs is conflicting', () => {
+  const { store } = made();
+  recorded(store, { calls: [call('c1', { outcome: gap('not_reported'), tokens: withOutput(30) })] });
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { outcome: known('completed'), tokens: withOutput(10) })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  assert.deepEqual(value(store.person.readTrace('t-session-1')).calls[0]?.tokens.output, known(30));
+});
+
+test('S3: a copy with a later end and fewer output tokens is not newer: the rule is every field that grows, not one of them', () => {
+  const { store } = made();
+  recorded(store, { calls: [call('c1', { outcome: gap('not_reported'), endedAt: known(START + 2000), tokens: withOutput(30) })] });
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { endedAt: known(START + 9000), tokens: withOutput(10) })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  assert.deepEqual(value(store.person.readTrace('t-session-1')).calls[0]?.endedAt, known(START + 2000));
+});
+
+test('a copy with a shorter text and more tokens is not newer either', () => {
+  const { store } = made();
+  recorded(store, { calls: [running({ response: known('a long reply, and more of it'), tokens: withOutput(10) })] });
+  assert.deepEqual(store.feed.record(input({ calls: [running({ response: known('short'), tokens: withOutput(20) })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+});
+
+test('a legitimate growth, with a later end, more tokens, and a longer text, replaces the running call, and a tie fills a gap and replaces nothing', () => {
+  const { store } = made();
+  recorded(store, { calls: [call('c1', { outcome: gap('not_reported'), endedAt: known(START + 2000), tokens: withOutput(10), response: known('start') })] });
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { endedAt: known(START + 3000), tokens: withOutput(25), response: known('start and the end of it') })] })), wrote({ trace: 't-session-1', updated: 1 }));
+  const view = value(store.person.readTrace('t-session-1'));
+  assert.deepEqual([view.calls[0]?.endedAt, view.calls[0]?.tokens.output, view.calls[0]?.outcome], [known(START + 3000), known(25), known('completed')]);
+  const tie = made();
+  recorded(tie.store, { calls: [call('c1', { outcome: gap('not_reported'), tokens: withOutput(10), model: gap('not_in_feed') })] });
+  assert.deepEqual(tie.store.feed.record(input({ calls: [call('c1', { outcome: known('completed'), tokens: withOutput(10) })] })), wrote({ trace: 't-session-1', updated: 1 }));
+  assert.deepEqual(value(tie.store.person.readTrace('t-session-1')).calls[0]?.model, known('test-model'));
 });

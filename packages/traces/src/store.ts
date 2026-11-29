@@ -388,11 +388,15 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
       const again = (stored: CallEvent, call: RecordInput['calls'][number]): 'same' | 'updated' | 'conflicting' => {
         // A call is running when its end is a gap, or when its outcome is a gap that says it is not over: `not_finished` or `not_reported`. A gap that is permanent (`not_in_feed`, or an outcome that was not understood) is not.
         const provisional = !isKnown(stored.endedAt) || (!isKnown(stored.outcome) && (stored.outcome.gap === 'not_finished' || stored.outcome.gap === 'not_reported'));
-        // A copy is newer when its end is the same or later, or it has more output tokens, or a longer text. Only a newer copy replaces a running call, so an older copy that comes late changes nothing.
-        const longer = (field: Known<string>, mark: Known<TextMark>): boolean => isKnown(field) && (!isKnown(mark) || field.value.length > mark.value.bytes);
-        const newer = (isKnown(call.endedAt) && (!isKnown(stored.endedAt) || call.endedAt.value >= stored.endedAt.value))
-          || (isKnown(call.tokens.output) && (!isKnown(stored.tokens.output) || call.tokens.output.value > stored.tokens.output.value))
-          || longer(call.prompt, stored.prompt) || longer(call.response, stored.response);
+        // The texts of the copy are redacted and cut once, and compared with the stored ones in the unit that is stored: bytes of the text as it is written.
+        const preparedPrompt = prepareText(call.prompt), preparedResponse = prepareText(call.response);
+        // A copy is newer when no field that grows is smaller, and one of them is larger: its end is the same or later, and its output tokens are not fewer, and its texts are not smaller, and at least one of them is more. A field that
+        // one of the two does not know is not compared. Only a newer copy replaces a running call, so an older copy that comes late changes nothing, and a copy that is the same as the stored call fills what is missing and no more.
+        const order = (old: number | undefined, incoming: number | undefined): -1 | 0 | 1 => (old === undefined || incoming === undefined ? 0 : incoming > old ? 1 : incoming < old ? -1 : 0);
+        const grew = (old: Known<number>, incoming: Known<number>): -1 | 0 | 1 => (!isKnown(old) && isKnown(incoming) ? 1 : order(isKnown(old) ? old.value : undefined, isKnown(incoming) ? incoming.value : undefined));
+        const bytesGrew = (old: Known<TextMark>, incoming: Known<TextMark>): -1 | 0 | 1 => (!isKnown(old) && isKnown(incoming) ? 1 : order(isKnown(old) ? old.value.bytes : undefined, isKnown(incoming) ? incoming.value.bytes : undefined));
+        const moves = [grew(stored.endedAt, call.endedAt), grew(stored.tokens.output, call.tokens.output), bytesGrew(stored.prompt, preparedPrompt.mark), bytesGrew(stored.response, preparedResponse.mark)];
+        const newer = moves.every(move => move >= 0) && moves.some(move => move > 0);
         const replace = provisional && newer;
         let filled = false, conflict = false, differs = false;
         const pick = <T>(old: Known<T>, incoming: Known<T>): Known<T> => {
@@ -421,7 +425,7 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
         let counts = stored.redactions;
         const fresh: { role: TextRole; prepared: PreparedText }[] = [];
         const text = (old: Known<TextMark>, field: Known<string>, role: TextRole): Known<TextMark> => {
-          const prepared = prepareText(field);
+          const prepared = role === 'prompt' ? preparedPrompt : preparedResponse;
           if (!isKnown(prepared.mark)) return old;
           if (!isKnown(old)) { filled = true; counts = addCounts(counts, prepared.counts); fresh.push({ role, prepared }); return prepared.mark; }
           const kept = textsOf(stored.seq).find(record => record.role === role);
