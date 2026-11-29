@@ -30,6 +30,7 @@
     "packages/gauge-layout/test/**/*.ts",
     "packages/engine-sessions/test/**/*.ts",
     "packages/jobs/test/**/*.ts",
-    "packages/relay/test/**/*.ts"
+    "packages/relay/test/**/*.ts",
+    "packages/traces/test/**/*.ts"
   ]
 }

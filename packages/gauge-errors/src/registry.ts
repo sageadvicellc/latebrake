@@ -73,6 +73,12 @@ const ENTRIES = [
   { code: 'GAUGE_RELAY_CLOSED', meaning: 'The relay of the run has closed, so it takes no more messages.' },
   { code: 'GAUGE_RELAY_ROUTE_PAUSED', meaning: 'The person declined too many messages of the route, so the core paused it until the person resumes it.' },
   { code: 'GAUGE_RELAY_SESSION_ENDED', meaning: 'The session that writes has ended, so the relay takes nothing more from it.' },
+  // Traces
+  { code: 'GAUGE_TRACE_INVALID', meaning: 'A traces request or record is malformed, so nothing was read or written. The reason says which part.' },
+  { code: 'GAUGE_TRACE_UNKNOWN', meaning: 'No trace has that id, or none that this Gauge may read.' },
+  { code: 'GAUGE_TRACE_SECRET_FOUND', meaning: 'An id of a trace record holds what looks like a secret, so nothing was written.' },
+  { code: 'GAUGE_TRACE_STORE_FULL', meaning: 'The trace store is at a cap, so nothing more was written. The reason says which cap.' },
+  { code: 'GAUGE_TRACE_INTERNAL', meaning: 'The trace store failed on a record for a reason of its own, so nothing was written. This is a fault in Latebrake.' },
 ] as const;
 
 /** A Gauge refusal code. */

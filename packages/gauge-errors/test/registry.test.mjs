@@ -23,6 +23,7 @@ const STABLE = [
   'GAUGE_JOB_INVALID', 'GAUGE_JOB_UNKNOWN', 'GAUGE_JOB_LIMIT', 'GAUGE_JOB_NOT_INTERACTIVE', 'GAUGE_RUN_UNKNOWN', 'GAUGE_RUN_ROLLBACK_FAILED',
   'GAUGE_ROUTE_INVALID', 'GAUGE_ROUTE_UNKNOWN', 'GAUGE_MESSAGE_INVALID', 'GAUGE_MESSAGE_TOO_LARGE', 'GAUGE_MESSAGE_SECRET_FOUND', 'GAUGE_MESSAGE_UNKNOWN', 'GAUGE_MESSAGE_NOT_ACCEPTED',
   'GAUGE_RELAY_UNAUTHENTICATED', 'GAUGE_RELAY_RECEIPT_INVALID', 'GAUGE_RELAY_LOOP_CAP', 'GAUGE_RELAY_MESSAGE_CAP', 'GAUGE_RELAY_QUEUE_FULL', 'GAUGE_RELAY_RECEIVER_GONE', 'GAUGE_RELAY_CLOSED', 'GAUGE_RELAY_ROUTE_PAUSED', 'GAUGE_RELAY_SESSION_ENDED',
+  'GAUGE_TRACE_INVALID', 'GAUGE_TRACE_UNKNOWN', 'GAUGE_TRACE_SECRET_FOUND', 'GAUGE_TRACE_STORE_FULL', 'GAUGE_TRACE_INTERNAL',
 ];
 
 test('the registry lists the stable codes, each once, in a fixed order', () => {
@@ -191,6 +192,14 @@ test('the relay codes name what they refuse, in one line each', () => {
   assert.equal(GAUGE_MEANINGS.GAUGE_RELAY_CLOSED, 'The relay of the run has closed, so it takes no more messages.');
   assert.equal(GAUGE_MEANINGS.GAUGE_RELAY_ROUTE_PAUSED, 'The person declined too many messages of the route, so the core paused it until the person resumes it.');
   assert.equal(GAUGE_MEANINGS.GAUGE_RELAY_SESSION_ENDED, 'The session that writes has ended, so the relay takes nothing more from it.');
+});
+
+test('the traces codes name what they refuse, in one line each', () => {
+  assert.equal(GAUGE_MEANINGS.GAUGE_TRACE_INVALID, 'A traces request or record is malformed, so nothing was read or written. The reason says which part.');
+  assert.equal(GAUGE_MEANINGS.GAUGE_TRACE_UNKNOWN, 'No trace has that id, or none that this Gauge may read.');
+  assert.equal(GAUGE_MEANINGS.GAUGE_TRACE_SECRET_FOUND, 'An id of a trace record holds what looks like a secret, so nothing was written.');
+  assert.equal(GAUGE_MEANINGS.GAUGE_TRACE_STORE_FULL, 'The trace store is at a cap, so nothing more was written. The reason says which cap.');
+  assert.equal(GAUGE_MEANINGS.GAUGE_TRACE_INTERNAL, 'The trace store failed on a record for a reason of its own, so nothing was written. This is a fault in Latebrake.');
 });
 
 test('the code for a missing approval says that a required approval is missing, and not that the plan has none', () => {
