@@ -4,6 +4,7 @@ import { redact } from './redact.js';
 import { HOME_INSIDE } from './tools.js';
 import { MAX_CALLS_PER_RECORD, MAX_EVENTS_PER_TRACE, MAX_KEY_LENGTH, MAX_TEXT_BYTES, MAX_TIME_MS, MAX_TOOLS_PER_RECORD, MAX_TRACE_BYTES, isToolDetail, type ToolDetail } from './vocab.js';
 import type { CallInput, ImportOptions, ToolInput } from './feed.js';
+import { fitWindow } from './window.js';
 
 /**
  * The small readers that every importer uses. An importer reads an engine log through an allow-list: it names the keys it needs, reads each as an own data property, and ignores every other key. So an identity field of a log
@@ -111,8 +112,11 @@ export function readOptions(options: ImportOptions | undefined): { readonly tool
   return { toolDetail: isToolDetail(detail) ? detail : 'categories', captureText: capture !== false };
 }
 
-/** The room that a record may take in a trace file: the byte cap of a trace, less 16 KiB for its header and for the reactions that a person adds. */
-export const RECORD_BYTE_BUDGET = MAX_TRACE_BYTES - 16 * 1024;
+/** What a trace file keeps free: 2 KiB for a header that is not written yet, and 16 KiB for the updates of later records and the reactions of the person. The store and the importers use the same numbers. */
+export const HEADER_ROOM = 2048;
+export const SLACK = 16 * 1024;
+/** The room that a record may take in a trace file: the byte cap of a trace, less the header and the slack. */
+export const RECORD_BYTE_BUDGET = MAX_TRACE_BYTES - HEADER_ROOM - SLACK;
 /** The counts of what the pass replaced, as three digits each: the line of a text with more than that is larger than the estimate, and the 16 KiB that the budget leaves covers it. */
 const WORST_REDACTIONS = Object.freeze({ homePath: 999, email: 999, phone: 999, token: 999 });
 /** The mark of a text, as the store would write it: its size, up to the cap of one text. */
@@ -126,10 +130,15 @@ export function callLineBytes(call: CallInput): number {
   return line.length + 1;
 }
 
-/** The most bytes that the line of a tool call takes: its name, and a mark for each text that it has. An importer gives a name and a text only at the detail that the setting allows, so the setting is read from the call. */
-export function toolLineBytes(tool: ToolInput): number {
-  const mark = (text: string | null): unknown => (text === null ? null : textMark(text.length));
-  const line = JSON.stringify({ v: 1, seq: MAX_EVENTS_PER_TRACE, write: WRITE, at: MAX_TIME_MS, kind: 'tool', call: MAX_EVENTS_PER_TRACE, category: tool.category, name: tool.name, input: mark(tool.input), output: mark(tool.output), redactions: WORST_REDACTIONS });
+/**
+ * The most bytes that the line of a tool call takes: its name, and a mark for each text that it has. An importer gives a name and a text only at the detail that the setting allows, so with no `detail` the call is read as it
+ * stands. The store gives the detail that it applies: `categories` writes no name and no mark, `names` writes the name, and `full` writes a mark for each text, a gap when the call has none.
+ */
+export function toolLineBytes(tool: ToolInput, detail?: ToolDetail): number {
+  const gapMark = { known: false, gap: 'not_in_feed' };
+  const mark = (text: string | null): unknown => (detail === 'categories' || detail === 'names' ? null : text === null ? (detail === 'full' ? gapMark : null) : textMark(text.length));
+  const name = detail === 'categories' ? null : tool.name;
+  const line = JSON.stringify({ v: 1, seq: MAX_EVENTS_PER_TRACE, write: WRITE, at: MAX_TIME_MS, kind: 'tool', call: MAX_EVENTS_PER_TRACE, category: tool.category, name, input: mark(tool.input), output: mark(tool.output), redactions: WORST_REDACTIONS });
   return line.length + 1;
 }
 
@@ -142,51 +151,10 @@ export function toolLineBytes(tool: ToolInput): number {
 export function limitRecord(calls: readonly CallInput[], tools: readonly ToolInput[]): { readonly calls: readonly CallInput[]; readonly tools: readonly ToolInput[]; readonly truncatedCalls: number; readonly truncatedTools: number } {
   const newestCalls = calls.length > MAX_CALLS_PER_RECORD ? calls.slice(calls.length - MAX_CALLS_PER_RECORD) : calls;
   const keys = new Set(newestCalls.map(call => call.key));
-  const owned = newestCalls === calls ? tools : tools.filter(tool => tool.call === null || keys.has(tool.call));
+  const owned = tools.filter(tool => tool.call === null || keys.has(tool.call));
   const newestTools = owned.length > MAX_TOOLS_PER_RECORD ? owned.slice(owned.length - MAX_TOOLS_PER_RECORD) : owned;
-  const byCall = new Map<string, ToolInput[]>();
-  const loose: ToolInput[] = [];
-  for (const tool of newestTools) {
-    if (tool.call === null) { loose.push(tool); continue; }
-    const list = byCall.get(tool.call);
-    if (list === undefined) byCall.set(tool.call, [tool]); else list.push(tool);
-  }
-  const keptCalls = new Set<CallInput>(), keptTools = new Set<ToolInput>(), taken = new Set<string>();
-  let budget = RECORD_BYTE_BUDGET;
-  for (let index = newestCalls.length - 1; index >= 0; index -= 1) {
-    const call = newestCalls[index] as CallInput;
-    const mine = taken.has(call.key) ? [] : byCall.get(call.key) ?? [];
-    const own = callLineBytes(call);
-    let need = own;
-    for (const tool of mine) need += toolLineBytes(tool);
-    if (need <= budget) {
-      keptCalls.add(call);
-      for (const tool of mine) keptTools.add(tool);
-      taken.add(call.key);
-      budget -= need;
-      continue;
-    }
-    // The newest call is kept when its own line fits, with the newest of its tool calls that fit. Any other call that does not fit ends the window.
-    if (keptCalls.size === 0 && own <= budget) {
-      keptCalls.add(call);
-      taken.add(call.key);
-      budget -= own;
-      for (let at = mine.length - 1; at >= 0; at -= 1) {
-        const size = toolLineBytes(mine[at] as ToolInput);
-        if (size > budget) break;
-        keptTools.add(mine[at] as ToolInput);
-        budget -= size;
-      }
-    }
-    break;
-  }
-  for (let at = loose.length - 1; at >= 0; at -= 1) {
-    const size = toolLineBytes(loose[at] as ToolInput);
-    if (size > budget) break;
-    keptTools.add(loose[at] as ToolInput);
-    budget -= size;
-  }
-  const outCalls = newestCalls.filter(call => keptCalls.has(call));
-  const outTools = newestTools.filter(tool => keptTools.has(tool));
+  const kept = fitWindow(newestCalls.map(call => ({ key: call.key, bytes: callLineBytes(call), fresh: true })), newestTools.map(tool => ({ call: tool.call, bytes: toolLineBytes(tool), fresh: true })), RECORD_BYTE_BUDGET, Number.POSITIVE_INFINITY);
+  const outCalls = newestCalls.filter((_, index) => kept.calls[index] === true);
+  const outTools = newestTools.filter((_, index) => kept.tools[index] === true);
   return { calls: outCalls, tools: outTools, truncatedCalls: calls.length - outCalls.length, truncatedTools: tools.length - outTools.length };
 }

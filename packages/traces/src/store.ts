@@ -15,6 +15,8 @@ import {
 } from './vocab.js';
 import { reactionsOf } from './views.js';
 import { Tombstones, type Buried } from './tombstones.js';
+import { fitWindow, type WindowCall, type WindowTool } from './window.js';
+import { HEADER_ROOM, SLACK, callLineBytes, toolLineBytes } from './feed-read.js';
 import { hasExactly, plainRecord } from '../../relay/src/read.js';
 
 /**
@@ -293,9 +295,46 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
         id, engine: input.engine, harness: input.harness, session: input.session, run: input.run, route: input.route, createdAt: at0, writtenAt: at0, feeds: [], droppedBy: new Map(), skippedLines: 0, truncatedCalls: 0, truncatedTools: 0, events: [], texts: [], writes: new Map(),
         nextSeq: 1, nextTextSeq: 1, pinned: false, textDeleted: false, eventBytes: 0, textBytes: 0,
       };
+      // The room that the trace has left. A call or a tool call that is new takes room, and the newest of the new ones that fit are kept: a trace that merely grew is not refused for its size. A copy of a call that is stored
+      // is an update, and its room is taken first. The slack is kept free for the updates of later records and for the reactions of the person.
+      const slack = Math.min(SLACK, Math.floor(caps.traceBytes / 16));
+      const callWrites = input.calls.map(item => hash(`call:${item.key}`));
+      const toolWrites: string[] = [];
+      const ordinalOf = new Map<string, number>();
+      for (const item of input.tools) {
+        const ordinal = (ordinalOf.get(item.call ?? '') ?? 0) + 1;
+        ordinalOf.set(item.call ?? '', ordinal);
+        toolWrites.push(hash(`tool:${item.call === null ? '' : `c:${item.call}`}:${ordinal}`));
+      }
+      const known_ = (write: string): boolean => draft.writes.has(write);
+      let bytesLeft = caps.traceBytes - (existing === undefined ? HEADER_ROOM : factBytesOf(existing)) - slack;
+      const inCalls = new Set<string>();
+      const callWindow: WindowCall[] = input.calls.map((item, index) => {
+        const write = callWrites[index] as string;
+        if (tombstones.has(input.engine, id, write) || inCalls.has(write)) return { key: item.key, bytes: 0, fresh: false };
+        inCalls.add(write);
+        const at = draft.writes.get(write);
+        if (at !== undefined) {
+          const stored = draft.events[at - 1];
+          if (stored?.kind === 'call') bytesLeft -= Math.max(0, callLineBytes(item) - lineBytes(eventLine(stored)));
+          return { key: item.key, bytes: 0, fresh: false };
+        }
+        return { key: item.key, bytes: callLineBytes(item), fresh: true };
+      });
+      const toolWindow: WindowTool[] = input.tools.map((item, index) => {
+        const write = toolWrites[index] as string;
+        const callWrite = item.call === null ? undefined : hash(`call:${item.call}`);
+        const buried = tombstones.has(input.engine, id, write) || (callWrite !== undefined && tombstones.has(input.engine, id, callWrite));
+        const owned = callWrite === undefined || known_(callWrite) || inCalls.has(callWrite);
+        if (buried || known_(write) || !owned) return { call: item.call, bytes: 0, fresh: false };
+        return { call: item.call, bytes: toolLineBytes(item, settings.toolDetail), fresh: true };
+      });
+      const window = fitWindow(callWindow, toolWindow, bytesLeft, caps.traceEvents - draft.events.length);
+      const trimmedCalls = callWindow.reduce((sum, item, index) => sum + (item.fresh && window.calls[index] !== true ? 1 : 0), 0);
+      const trimmedTools = toolWindow.reduce((sum, item, index) => sum + (item.fresh && window.tools[index] !== true ? 1 : 0), 0);
       const feeds = [...new Set([...draft.feeds, ...input.feeds])];
       // What an importer dropped: the latest value of each feed, where the feed of a record is the engine log when the record holds it, and else its feeds in sorted order, added over the feeds. A complete read after a half-written one therefore shows none.
-      const droppedBy = new Map(draft.droppedBy).set(feedKey(input.feeds), { skippedLines: input.skippedLines, truncatedCalls: input.truncatedCalls, truncatedTools: input.truncatedTools });
+      const droppedBy = new Map(draft.droppedBy).set(feedKey(input.feeds), { skippedLines: input.skippedLines, truncatedCalls: input.truncatedCalls + trimmedCalls, truncatedTools: input.truncatedTools + trimmedTools });
       const dropped = { skippedLines: 0, truncatedCalls: 0, truncatedTools: 0 };
       for (const each of droppedBy.values()) { dropped.skippedLines += each.skippedLines; dropped.truncatedCalls += each.truncatedCalls; dropped.truncatedTools += each.truncatedTools; }
       const headerChanged = feeds.length !== draft.feeds.length || dropped.skippedLines !== draft.skippedLines || dropped.truncatedCalls !== draft.truncatedCalls || dropped.truncatedTools !== draft.truncatedTools;
@@ -413,11 +452,12 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
       try {
       for (const [index, call] of input.calls.entries()) {
         where.index = index;
-        const write = hash(`call:${call.key}`);
+        const write = callWrites[index] as string;
         if (buriedWrite(write)) { skippedDeleted += 1; continue; }
         if (touched.has(write)) { conflicting += 1; continue; }
         touched.add(write);
         const found = draft.writes.get(write);
+        if (found === undefined && window.calls[index] !== true) continue;
         if (found !== undefined) {
           const stored = draft.events[found - 1];
           if (stored?.kind !== 'call') { conflicting += 1; continue; }
@@ -442,11 +482,12 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
         where.index = index;
         const ordinal = (ordinals.get(tool.call ?? '') ?? 0) + 1;
         ordinals.set(tool.call ?? '', ordinal);
-        const write = hash(`tool:${tool.call === null ? '' : `c:${tool.call}`}:${ordinal}`);
+        const write = toolWrites[index] as string;
         const callWrite = tool.call === null ? undefined : hash(`call:${tool.call}`);
         // A tool call of a call that was deleted is skipped with it, also when the tool call itself is new.
         if (buriedWrite(write) || (callWrite !== undefined && buriedWrite(callWrite))) { skippedDeleted += 1; continue; }
         if (seen(write) !== undefined) { duplicates += 1; continue; }
+        if (window.tools[index] !== true) continue;
         const owner = callWrite === undefined ? undefined : seen(callWrite);
         // A tool call that names a call that is nowhere is not written as a tool call of no call.
         if (callWrite !== undefined && owner === undefined) { orphanTools += 1; continue; }
@@ -479,7 +520,7 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
         if (cause instanceof RedactionFailure) return { ok: false, code: 'GAUGE_TRACE_INVALID', reason: where.part, index: where.index };
         return { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: where.part, index: where.index };
       }
-      const counts = { updated, conflicting, skippedDeleted, orphanTools, truncatedCalls: 0, truncatedTools: 0, skippedLines: input.skippedLines, off: false };
+      const counts = { updated, conflicting, skippedDeleted, orphanTools, truncatedCalls: trimmedCalls, truncatedTools: trimmedTools, skippedLines: input.skippedLines, off: false };
       // Nothing was written and there is no trace: no trace is made, and none is named.
       if (events.length === 0 && replacements.size === 0 && existing === undefined) return { ok: true, value: { trace: null, written: 0, duplicates, ...counts, tombstoneLost: tombstones.takeLost(input.engine, id) } };
       if (events.length === 0 && replacements.size === 0 && existing !== undefined && !headerChanged) return { ok: true, value: { trace: id, written: 0, duplicates, ...counts, tombstoneLost: tombstones.takeLost(input.engine, id) } };

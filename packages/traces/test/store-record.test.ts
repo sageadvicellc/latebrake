@@ -260,18 +260,16 @@ test('the model name that holds a secret shape is a gap, and a call keeps all it
   assert.deepEqual(event?.['tokens'] && (event['tokens'] as Record<string, unknown>)['input'], { known: true, value: 10 });
 });
 
-test('a record is written whole or not at all: a cap that it would pass refuses it with the name of the cap', () => {
+test('a record is written whole or not at all: a cap that it would pass refuses it with the name of the cap, and the cap of a trace in bytes and in events trims the new calls instead', () => {
   const small = (caps: Record<string, number>) => made({ caps });
   let { store } = small({ traceEvents: 3 });
-  assert.deepEqual(store.feed.record(input({ calls: [call('1'), call('2'), call('3'), call('4')] })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'trace_events' });
-  assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
-  assert.equal(store.feed.record(input({ calls: [call('1'), call('2')] })).ok, true);
-  assert.deepEqual(store.feed.record(input({ calls: [call('1'), call('2'), call('3'), call('4')] })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'trace_events' });
-  assert.equal(store.feed.record(input({ calls: [call('1'), call('2'), call('3')] })).ok, true, 'a record that fits exactly is written');
-  assert.equal(lines(store, 't-session-1').facts.length, 4);
+  // A record that has more new calls than the trace may hold is not refused: the newest are written, and the rest is counted.
+  assert.deepEqual(store.feed.record(input({ calls: [call('1'), call('2'), call('3'), call('4')] })), wrote({ trace: 't-session-1', written: 3, truncatedCalls: 1 }));
+  assert.deepEqual(lines(store, 't-session-1').facts.length, 4);
+  assert.deepEqual(store.feed.record(input({ calls: [call('1'), call('2'), call('3'), call('4')] })), wrote({ trace: 't-session-1', duplicates: 3, truncatedCalls: 1 }));
   ({ store } = small({ traceBytes: 1000 }));
-  assert.deepEqual(store.feed.record(input({ calls: [call('1'), call('2'), call('3'), call('4')] })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'trace_bytes' });
-  assert.equal(store.feed.record(input({ calls: [call('1')] })).ok, true);
+  assert.deepEqual(store.feed.record(input({ calls: [call('1'), call('2'), call('3'), call('4')] })), wrote({ trace: null, truncatedCalls: 4 }));
+  assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
   ({ store } = small({ textBytes: 20 }));
   assert.deepEqual(store.feed.record(input({ calls: [call('1', { response: known('x'.repeat(100)) })] })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'text_bytes' });
   ({ store } = small({ traces: 1 }));

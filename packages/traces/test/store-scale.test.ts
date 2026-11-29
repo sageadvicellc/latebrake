@@ -3,7 +3,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { known } from '../src/known.js';
-import { call, input, made, START, tool } from './store-support.js';
+import { call, input, made, START, tool, wrote } from './store-support.js';
+
+const value = <T>(result: { ok: true; value: T } | { ok: false; code: string }): T => {
+  assert.ok(result.ok, JSON.stringify(result));
+  return result.value;
+};
 
 const calls = (from: number, count: number) => Array.from({ length: count }, (_, index) => call(`c${from + index}`, { endedAt: known(START + (from + index) * 10), startedAt: known(START + (from + index) * 10 - 5) }));
 
@@ -20,7 +25,7 @@ test('a record of 10,000 calls is written, read, and summed in a few seconds', (
   assert.ok(Date.now() - started < 10_000, `took ${Date.now() - started} ms`);
 });
 
-test('a trace of 200,000 events reads without an overflow, and one more event is refused by the cap', () => {
+test('a trace of 200,000 events reads without an overflow, and one more event is left out and counted', () => {
   const { store, time } = made({ caps: { traceBytes: 1024 * 1024 * 1024, storeBytes: 1024 * 1024 * 1024, textBytes: 1024 * 1024 * 1024 } });
   for (let block = 0; block < 20; block += 1) {
     const done = store.feed.record(input({ calls: calls(block * 10_000, 10_000).map(item => ({ ...item, prompt: known(''), response: known('') })) }));
@@ -29,7 +34,8 @@ test('a trace of 200,000 events reads without an overflow, and one more event is
   const listed = store.person.listTraces({});
   assert.ok(listed.ok);
   assert.equal(listed.value.traces[0]?.callCount, 200_000);
-  assert.deepEqual(store.feed.record(input({ calls: [call('one-more')] })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'trace_events' });
+  assert.deepEqual(store.feed.record(input({ calls: [call('one-more')] })), wrote({ trace: 't-session-1', truncatedCalls: 1 }));
+  assert.equal(value(store.person.readTrace('t-session-1')).truncatedCalls, 1);
   time.advance(31 * 86_400_000);
   assert.equal(store.expire().removed, 1, 'the trace is older than the period, and expiry takes the whole of it');
 });

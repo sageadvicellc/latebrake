@@ -1,0 +1,98 @@
+// A session that grows. The importer keeps the newest window of a log, and the store keeps the newest of what is new and fits the room that the trace has left. A session that merely grew is never refused for its size.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { gap, known, type Known } from '../src/known.js';
+import { limitRecord } from '../src/feed-read.js';
+import { DEFAULT_CAPS } from '../src/store.js';
+import { lineBytes } from '../src/trace-state.js';
+import { call, input, made, START, tool, wrote } from './store-support.js';
+
+const value = <T>(result: { ok: true; value: T } | { ok: false; code: string }): T => {
+  assert.ok(result.ok, JSON.stringify(result));
+  return result.value;
+};
+
+/** A log of `size` calls with a tool call each, and the last call still running when the log is read. */
+function log(size: number, running = true) {
+  const calls = Array.from({ length: size }, (_, index) => {
+    const last = running && index === size - 1;
+    return call(`c${index}`, { startedAt: known(START + index), endedAt: last ? gap('not_finished') : known(START + index + 1), outcome: last ? gap('not_finished') : known('completed'), prompt: known('p'), response: known('r') });
+  });
+  const tools = calls.map(item => tool({ call: item.key, name: null, input: null, output: null }));
+  const kept = limitRecord(calls, tools);
+  return input({ calls: [...kept.calls], tools: [...kept.tools], truncatedCalls: kept.truncatedCalls, truncatedTools: kept.truncatedTools });
+}
+
+const start = (item: { readonly startedAt: Known<number> }): number => (item.startedAt.known ? item.startedAt.value : -1);
+const factBytes = (store: ReturnType<typeof made>['store'], trace: string): number => value(store.person.rawLines(trace)).facts.reduce((sum, line) => sum + lineBytes(line), 0);
+const outcomeOf = (store: ReturnType<typeof made>['store'], key: number): unknown => value(store.person.readTrace('t-session-1')).calls.find(item => item.startedAt.known && item.startedAt.value === START + key)?.outcome;
+
+test('a session that grows from 5,000 calls to 9,000, 18,000 and 30,000 is never refused for its size, and the call that was running when it was first read is upgraded while it is in the record', () => {
+  const { store } = made();
+  let before = 0;
+  for (const size of [5_000, 9_000, 18_000, 30_000]) {
+    const record = log(size);
+    const done = store.feed.record(record);
+    assert.ok(done.ok, `${size}: ${JSON.stringify(done)}`);
+    const view = value(store.person.readTrace('t-session-1'));
+    assert.equal(view.truncatedCalls, record.truncatedCalls + (done.ok ? done.value.truncatedCalls : 0), `${size}: the header counts what the importer and the store left out`);
+    assert.equal(view.truncatedTools, record.truncatedTools + (done.ok ? done.value.truncatedTools : 0));
+    assert.ok(factBytes(store, 't-session-1') <= DEFAULT_CAPS.traceBytes, `${size}: the trace is within its cap`);
+    if (size === 9_000) {
+      assert.deepEqual(outcomeOf(store, 4_999), known('completed'), 'the call that was running is upgraded');
+      assert.ok(done.ok && done.value.updated >= 1);
+    }
+    assert.ok(view.calls.length >= before, `${size}: nothing that was stored is lost`);
+    before = view.calls.length;
+  }
+});
+
+test('a log of 20,000 calls that grew by 1,500 still updates the trace, and the call that was running is upgraded', () => {
+  const { store } = made();
+  assert.ok(store.feed.record(log(20_000)).ok);
+  assert.deepEqual(outcomeOf(store, 19_999), gap('not_finished'));
+  const done = store.feed.record(log(21_500));
+  assert.ok(done.ok, JSON.stringify(done));
+  assert.deepEqual(outcomeOf(store, 19_999), known('completed'));
+  assert.ok(done.ok && done.value.updated === 1);
+  assert.ok(factBytes(store, 't-session-1') <= DEFAULT_CAPS.traceBytes);
+});
+
+test('a record that does not fit the room that the trace has left is written for its newest new calls, and the rest is counted in the answer and in the header', () => {
+  const { store } = made({ caps: { traceBytes: 40_000 } });
+  const calls = Array.from({ length: 100 }, (_, index) => call(`c${index}`, { startedAt: known(START + index) }));
+  const tools = calls.map(item => tool({ call: item.key }));
+  const done = value(store.feed.record(input({ calls, tools, truncatedCalls: 3, truncatedTools: 1 })));
+  assert.ok(done.written > 0 && done.written < 200);
+  assert.ok(done.truncatedCalls > 0);
+  const view = value(store.person.readTrace('t-session-1'));
+  assert.equal(start(view.calls.at(-1) as never), START + 99, 'the newest call is there');
+  assert.equal(view.calls.length + done.truncatedCalls, 100);
+  assert.equal(view.truncatedCalls, 3 + done.truncatedCalls);
+  assert.equal(view.truncatedTools, 1 + done.truncatedTools);
+  const keys = view.calls.map(item => start(item) - START);
+  assert.deepEqual(keys, keys.map((_, index) => 100 - keys.length + index), 'the calls that are there are the newest, one after another');
+  assert.ok(view.tools.every(item => item.call !== null), 'a tool call is there only with its call');
+  assert.equal(view.tools.length + done.truncatedTools, 100);
+});
+
+test('the number of events that a trace may hold limits a record in the same way', () => {
+  const { store } = made({ caps: { traceEvents: 10 } });
+  const calls = Array.from({ length: 30 }, (_, index) => call(`c${index}`, { startedAt: known(START + index) }));
+  const done = value(store.feed.record(input({ calls })));
+  assert.equal(done.written, 10);
+  assert.equal(done.truncatedCalls, 20);
+  assert.equal(value(store.person.readTrace('t-session-1')).calls.length, 10);
+});
+
+test('a copy of a call that is stored takes its place even when the trace has no room for a new call, and nothing new is refused', () => {
+  const { store } = made({ caps: { traceBytes: 20_000 } });
+  const first = store.feed.record(input({ calls: Array.from({ length: 60 }, (_, index) => call(`c${index}`, { startedAt: known(START + index), endedAt: index === 59 ? gap('not_finished') : known(START + index + 1) })) }));
+  assert.ok(first.ok);
+  const second = store.feed.record(input({ calls: [call('c59', { startedAt: known(START + 59), endedAt: known(START + 60) }), ...Array.from({ length: 40 }, (_, index) => call(`x${index}`, { startedAt: known(START + 100 + index) }))] }));
+  assert.ok(second.ok, JSON.stringify(second));
+  assert.ok(second.ok && second.value.updated === 1);
+  assert.ok(second.ok && second.value.truncatedCalls >= 1);
+  assert.deepEqual(value(store.person.readTrace('t-session-1')).calls.find(item => start(item) === START + 59)?.outcome, known('completed'));
+  assert.deepEqual(store.feed.record(input({ calls: [call('c59', { startedAt: known(START + 59), endedAt: known(START + 60) })] })), wrote({ trace: 't-session-1', duplicates: 1 }));
+});
