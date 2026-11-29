@@ -323,3 +323,13 @@ test('a record that writes nothing new leaves the age of the trace alone', () =>
   time.set(START + 31 * DAY);
   assert.deepEqual(store.expire(), { removed: 1 });
 });
+
+test('a second feed that joins a trace and brings no new call leaves the age of the trace alone', () => {
+  const { store, time } = made();
+  recorded(store);
+  time.set(START + 20 * DAY);
+  assert.equal(value(store.feed.record(input({ feeds: ['engine-log', 'codex-stream'] }))).written, 0);
+  assert.deepEqual(value(store.person.readTrace('t-session-1')).feeds, ['engine-log', 'codex-stream']);
+  time.set(START + 31 * DAY);
+  assert.deepEqual(store.expire(), { removed: 1 });
+});
