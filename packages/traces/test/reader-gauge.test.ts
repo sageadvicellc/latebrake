@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { known } from '../src/known.js';
 import { REACTION_MENU } from '../src/vocab.js';
 import { access, call, made, recorded } from './store-support.js';
+import { walkFrozen } from './support.js';
 
 const value = <T>(result: { ok: true; value: T } | { ok: false; code: string }): T => {
   assert.ok(result.ok, JSON.stringify(result));
@@ -185,13 +186,37 @@ test('the full tool detail is text: a Gauge with the facts permission sees the n
   assert.deepEqual(value(text.readText('t-cc-1', { role: 'tool_input' })).texts.map(item => item.text), ['secret input']);
 });
 
-test('what a Gauge gets is a new frozen value each time, so a Gauge cannot change what the next reader sees', () => {
-  const { store } = seeded();
-  const gauge = store.gauge(access({ facts: ['claude-code'] }));
-  const first = value(gauge.readTrace('t-cc-1'));
-  assert.equal(Object.isFrozen(first), true);
-  assert.equal(Object.isFrozen(first.calls), true);
-  assert.throws(() => { (first.calls as unknown as unknown[]).push(1); }, TypeError);
+test('what a Gauge gets is a new value each time, and every object and list in it is frozen, all the way down', () => {
+  const { store } = made({ toolDetail: 'full' });
+  recorded(store, { session: 'cc-1', calls: [call('c1'), call('c2')], tools: [{ call: 'c1', category: 'read', name: 'Read', input: 'in', output: 'out', at: null }] });
+  value(store.person.react({ trace: 't-cc-1', call: 1, emoji: GOOD }));
+  const gauge = store.gauge(access({ facts: ['claude-code'], text: ['claude-code'] }));
+  const answers = {
+    trace: value(gauge.readTrace('t-cc-1')), run: value(gauge.readRun('run-1')), list: value(gauge.listTraces({})), keystones: value(gauge.listKeystones({})), text: value(gauge.readText('t-cc-1', {})), status: value(gauge.status()),
+  };
+  const walked = Object.entries(answers).reduce((sum, [name, answer]) => sum + walkFrozen(answer, name), 0);
+  assert.ok(walked > 100, `walked ${walked} nodes`);
+  const first = answers.trace;
   assert.notEqual(value(gauge.readTrace('t-cc-1')), first);
   assert.deepEqual(value(gauge.readTrace('t-cc-1')), first);
+});
+
+test('a Gauge that tries to change what it was given is stopped, and the next read is the same as the stored data', () => {
+  const { store } = made({ toolDetail: 'full' });
+  recorded(store, { session: 'cc-1', tools: [{ call: 'c1', category: 'read', name: 'Read', input: 'in', output: 'out', at: null }] });
+  const gauge = store.gauge(access({ facts: ['claude-code'] }));
+  const before = JSON.stringify(value(store.person.readTrace('t-cc-1')));
+  const view = value(gauge.readTrace('t-cc-1')) as unknown as { calls: { prompt: { value: { bytes: number } }; tools: { input: { bytes: number } }[]; tokens: { input: { value: number } }; redactions: { email: number } }[]; totals: { output: { value: number } } };
+  const attempts: (() => void)[] = [
+    () => { view.calls[0]!.prompt.value.bytes = 9999; },
+    () => { view.calls[0]!.tools[0]!.input.bytes = 9999; },
+    () => { view.calls[0]!.tokens.input.value = 9999; },
+    () => { view.calls[0]!.redactions.email = 9999; },
+    () => { view.totals.output.value = 9999; },
+    () => { view.calls.length = 0; },
+    () => { delete (view.calls[0] as Partial<typeof view.calls[0]>).prompt; },
+  ];
+  for (const attempt of attempts) assert.throws(attempt, TypeError);
+  assert.equal(JSON.stringify(value(store.person.readTrace('t-cc-1'))), before);
+  assert.equal(JSON.stringify(value(gauge.readTrace('t-cc-1'))), before);
 });

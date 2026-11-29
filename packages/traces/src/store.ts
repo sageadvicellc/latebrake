@@ -272,9 +272,9 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
           texts.push(record);
           textBytes += lineBytes(textLine(record));
         }
-        return { mark: known({ bytes: size, cut: cut.cut }), counts: redacted.counts };
+        return { mark: known(Object.freeze({ bytes: size, cut: cut.cut })), counts: redacted.counts };
       };
-      const push = (event: StoredEvent): void => { events.push(event); eventBytes += lineBytes(eventLine(event)); };
+      const push = (event: StoredEvent): void => { events.push(Object.freeze(event)); eventBytes += lineBytes(eventLine(event)); };
 
       const where: { part: 'calls' | 'tools'; index: number } = { part: 'calls', index: 0 };
       try {
@@ -392,7 +392,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
     }
     const over = overCap(projected, trace.events.length + 1, factBytesOf(projected), trace.textBytes, trace);
     if (over !== undefined) return full(over);
-    trace.events.push(event);
+    trace.events.push(Object.freeze(event));
     trace.writes.set(event.write, seq);
     trace.nextSeq = seq + 1;
     trace.eventBytes += added;

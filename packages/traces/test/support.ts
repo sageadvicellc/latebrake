@@ -27,3 +27,14 @@ export const identityIn = (value: unknown): string[] => {
   const strings = allStrings(value);
   return IDENTITY_VALUES.filter(identity => strings.some(text => text.includes(identity)));
 };
+
+/** Walks every object and list in a value and asserts that each is frozen. It gives the number of nodes it walked. */
+export function walkFrozen(value: unknown, path = 'value', seen = new Set<object>()): number {
+  if (typeof value !== 'object' || value === null) return 1;
+  if (seen.has(value)) return 0;
+  seen.add(value);
+  if (!Object.isFrozen(value)) throw new Error(`${path} is not frozen`);
+  let nodes = 1;
+  for (const [key, item] of Object.entries(value)) nodes += walkFrozen(item, `${path}.${key}`, seen);
+  return nodes;
+}
