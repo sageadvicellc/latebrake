@@ -26,6 +26,9 @@ export class Tombstones {
 
   constructor(private readonly cap: number) {}
 
+  /** How many sorted copies of traces are kept for lookups. A test reads it: a copy is memory, and it must stay bounded and go with its trace. */
+  get cachedCopies(): number { return this.sorted.size; }
+
   /** How many write ids the tombstones hold. */
   get size(): number { return this.held; }
 

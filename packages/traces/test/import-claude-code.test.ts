@@ -249,6 +249,10 @@ test('the type of a lost line is found in its first 4 KiB, as a key, and not as 
   assert.ok(b.ok);
   assert.deepEqual(b.calls.map(item => item.prompt), [known('p'), known('p')], 'text inside a string is not a type key');
   assert.deepEqual(b.calls.map(item => item.response), [known('one'), gap('malformed')]);
+  const farAssistant = `{"parentUuid":"${'x'.repeat(1_000)}","type":"assistant","message":{"content":"${'y'.repeat(5 * 1024 * 1024)}"}}`;
+  const d = importClaudeCode([user('p'), reply('m1', 'one'), farAssistant, reply('m2', 'two')].join('\n'));
+  assert.ok(d.ok);
+  assert.deepEqual(d.calls.map(item => item.prompt), [known('p'), known('p')], 'a type key at 1,000 characters is found, and an assistant line takes no prompt');
   const farther = `{"parentUuid":"${'x'.repeat(5_000)}","type":"user","message":{"content":"${'y'.repeat(5 * 1024 * 1024)}"}}`;
   const c = importClaudeCode([user('p'), reply('m1', 'one'), farther, reply('m2', 'two')].join('\n'));
   assert.ok(c.ok);

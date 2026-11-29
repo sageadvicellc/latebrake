@@ -231,3 +231,29 @@ test('a legitimate growth, with a later end, more tokens, and a longer text, rep
   assert.deepEqual(tie.store.feed.record(input({ calls: [call('c1', { outcome: known('completed'), tokens: withOutput(10) })] })), wrote({ trace: 't-session-1', updated: 1 }));
   assert.deepEqual(value(tie.store.person.readTrace('t-session-1')).calls[0]?.model, known('test-model'));
 });
+
+test('a tie fills the gaps of a running call and replaces nothing: a field that differs is a conflict', () => {
+  const { store } = made();
+  recorded(store, { calls: [running({ model: known('model-a'), tokens: withOutput(10), response: known('same') })] });
+  assert.deepEqual(store.feed.record(input({ calls: [running({ model: known('model-b'), tokens: withOutput(10), response: known('same') })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  assert.deepEqual(value(store.person.readTrace('t-session-1')).calls[0]?.model, known('model-a'));
+});
+
+test('an earlier end is enough to make a copy older, whatever the tokens', () => {
+  const { store } = made();
+  recorded(store, { calls: [call('c1', { outcome: gap('not_reported'), endedAt: known(START + 5000), tokens: withOutput(10) })] });
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { endedAt: known(START + 4000), tokens: withOutput(50) })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+});
+
+test('a shorter prompt is enough to make a copy older, whatever the tokens', () => {
+  const { store } = made();
+  recorded(store, { calls: [running({ prompt: known('a long prompt, and more of it'), tokens: withOutput(10) })] });
+  assert.deepEqual(store.feed.record(input({ calls: [running({ prompt: known('short'), tokens: withOutput(50) })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+});
+
+test('an end that the stored call did not have is growth by itself: the copy with the end replaces the running call', () => {
+  const { store } = made();
+  recorded(store, { calls: [running({ model: known('model-a'), tokens: withOutput(10), response: known('same') })] });
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { model: known('model-b'), tokens: withOutput(10), response: known('same') })] })), wrote({ trace: 't-session-1', updated: 1 }));
+  assert.deepEqual(value(store.person.readTrace('t-session-1')).calls[0]?.model, known('model-b'));
+});

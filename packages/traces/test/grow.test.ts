@@ -23,6 +23,8 @@ function log(size: number, running = true) {
   return input({ calls: [...kept.calls], tools: [...kept.tools], truncatedCalls: kept.truncatedCalls, truncatedTools: kept.truncatedTools });
 }
 
+/** A text of `size` characters that holds no secret shape and differs from call to call. */
+const words = (size: number, seed: number): string => `w${seed} `.repeat(Math.ceil(size / (String(seed).length + 2))).slice(0, size);
 const start = (item: { readonly startedAt: Known<number> }): number => (item.startedAt.known ? item.startedAt.value : -1);
 const factBytes = (store: ReturnType<typeof made>['store'], trace: string): number => value(store.person.rawLines(trace)).facts.reduce((sum, line) => sum + lineBytes(line), 0);
 const outcomeOf = (store: ReturnType<typeof made>['store'], key: number): unknown => value(store.person.readTrace('t-session-1')).calls.find(item => item.startedAt.known && item.startedAt.value === START + key)?.outcome;
@@ -177,4 +179,33 @@ test('copies of calls that are stored and have not changed ask for no room: a lo
   assert.equal(done.duplicates, count);
   assert.equal(done.truncatedCalls, 0, `the new calls fit: ${JSON.stringify(done)}`);
   assert.equal(done.written, extra);
+});
+
+test('the text that an update adds is reserved before the new calls take the room of the text file', () => {
+  const { store } = made({ caps: { textBytes: 400_000 } });
+  assert.ok(store.feed.record(input({ calls: [call('c0', { startedAt: known(START), endedAt: gap('not_finished'), outcome: gap('not_finished'), response: known('r') })] })).ok);
+  const grown = call('c0', { startedAt: known(START), endedAt: known(START + 9), response: known(words(150_000, 0)) });
+  const fresh = Array.from({ length: 10 }, (_, index) => call(`n${index}`, { startedAt: known(START + 100 + index), prompt: known(words(40_000, index + 1)), response: known('r') }));
+  const done = store.feed.record(input({ calls: [grown, ...fresh] }));
+  assert.ok(done.ok, JSON.stringify(done));
+  assert.ok(done.ok && done.value.updated === 1 && done.value.truncatedCalls > 0 && done.value.written > 0);
+});
+
+test('the text of a tool call at the full detail is costed: the tool calls that fit the text file are kept, and the rest are counted', () => {
+  const { store } = made({ toolDetail: 'full', caps: { textBytes: 300_000 } });
+  const tools = Array.from({ length: 100 }, (_, index) => tool({ call: 'c1', input: words(5_000, index), output: 'ok' }));
+  const done = store.feed.record(input({ calls: [call('c1')], tools }));
+  assert.ok(done.ok, JSON.stringify(done));
+  assert.ok(done.ok && done.value.truncatedTools > 0 && done.value.written > 10 && done.value.written < 101);
+});
+
+test('a trace whose tombstones were dropped, and that a record only changes in its header, keeps the notice for a record that writes', () => {
+  const { store } = made({ caps: { tombstones: 3 } });
+  for (const session of ['sa', 'sb']) assert.ok(store.feed.record(input({ session, calls: [call('1'), call('2')] })).ok);
+  store.person.deleteTrace('t-sa');
+  assert.ok(store.feed.record(input({ session: 'sa', calls: [call('3')] })).ok);
+  store.person.deleteTrace('t-sb');
+  assert.deepEqual(store.feed.record(input({ session: 'sa', calls: [call('3')], skippedLines: 4 })), wrote({ trace: 't-sa', duplicates: 1, skippedLines: 4, tombstoneLost: true }));
+  assert.deepEqual(store.feed.record(input({ session: 'sa', calls: [call('3'), call('4')], skippedLines: 4 })), wrote({ trace: 't-sa', written: 1, duplicates: 1, skippedLines: 4, tombstoneLost: true }));
+  assert.deepEqual(store.feed.record(input({ session: 'sa', calls: [call('3'), call('4')], skippedLines: 4 })), wrote({ trace: 't-sa', duplicates: 2, skippedLines: 4 }));
 });

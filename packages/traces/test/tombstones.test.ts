@@ -103,3 +103,15 @@ test('a trace that is buried again over its own ids counts each id once', () => 
   assert.deepEqual(tombs.bury('e', 't-a', ids(1, 6)), { dropped: 0, traces: [] });
   assert.equal(tombs.size, 5);
 });
+
+test('the sorted copies that lookups make are at most 8, and the copy of a trace goes when the trace is evicted', () => {
+  const tombs = new Tombstones(1_000);
+  for (let n = 0; n < 20; n += 1) { tombs.bury('e', `t-${n}`, ids(n * 10, n * 10 + 3)); tombs.has('e', `t-${n}`, id(n * 10)); }
+  assert.equal(tombs.cachedCopies, 8);
+  const small = new Tombstones(4);
+  small.bury('e', 't-a', ids(1, 4));
+  small.has('e', 't-a', id(1));
+  assert.equal(small.cachedCopies, 1);
+  small.bury('e', 't-b', ids(10, 14));
+  assert.equal(small.cachedCopies, 0, 'a was evicted, and its copy went with it');
+});
