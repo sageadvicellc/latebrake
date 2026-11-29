@@ -76,14 +76,25 @@ test('a stream of another thread is not joined, so the outcome is malformed and 
   assert.deepEqual(result.feeds, ['engine-log']);
 });
 
-test('a stream that has fewer turns than the rollout leaves the later turns with a gap, and a turn with no end is not finished', () => {
+test('a stream is joined only when it has as many turns as the rollout: a shorter one, and a longer one, leave every outcome malformed and are not a feed of the trace', () => {
   const lines = stream.trim().split('\n');
   const short = importCodex({ rollout, stream: lines.slice(0, 4).join('\n') });
   assert.ok(short.ok);
-  assert.deepEqual(short.calls.map(call => call.outcome), [known('completed'), known('completed'), gap('not_in_feed')]);
+  assert.deepEqual(short.calls.map(call => call.outcome), [gap('malformed'), known('completed'), gap('malformed')]);
+  assert.deepEqual(short.feeds, ['engine-log']);
+  const long = importCodex({ rollout, stream: `${lines.join('\n')}\n{"type":"turn.started"}\n{"type":"turn.completed"}` });
+  assert.ok(long.ok);
+  assert.deepEqual(long.calls.map(call => call.outcome), [gap('malformed'), known('completed'), gap('malformed')]);
+  assert.deepEqual(long.feeds, ['engine-log']);
+  assert.equal(JSON.stringify(long.calls).includes('"outcome":{"known":true,"value":"failed"'), false);
+});
+
+test('a stream with as many turns, where the last turn has no end, is joined, and that turn is not finished', () => {
+  const lines = stream.trim().split('\n');
   const open = importCodex({ rollout, stream: lines.slice(0, 5).join('\n') });
   assert.ok(open.ok);
   assert.deepEqual(open.calls.map(call => call.outcome), [known('completed'), known('completed'), gap('not_finished')]);
+  assert.deepEqual(open.feeds, ['engine-log', 'codex-stream']);
 });
 
 test('a turn that the engine aborted is cancelled, whatever the stream says', () => {

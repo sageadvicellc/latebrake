@@ -158,13 +158,14 @@ export function importCodex(input: { readonly rollout: string; readonly stream?:
   if (state.current !== null) close(state.current, undefined);
 
   const stream = streamLog === undefined ? undefined : readStream(streamLog.text);
-  const joined = stream !== undefined && stream.thread !== undefined && session !== undefined && stream.thread === session;
+  // The nth turn of the stream is the nth turn of the rollout only when both have the same number of turns. A stream that is cut short, or that holds more, cannot be lined up, so it is not joined.
+  const joined = stream !== undefined && stream.thread !== undefined && session !== undefined && stream.thread === session && stream.turns.length === turns.length;
   const feeds: Feed[] = joined ? ['engine-log', 'codex-stream'] : ['engine-log'];
   const outcomeOf = (turn: Turn, index: number): Known<Outcome> => {
     if (turn.aborted) return known('cancelled');
     if (stream === undefined) return gap('not_in_feed');
     if (!joined) return gap('malformed');
-    return stream.turns[index] ?? gap('not_in_feed');
+    return stream.turns[index] ?? gap('malformed');
   };
 
   const calls: CallInput[] = [];
