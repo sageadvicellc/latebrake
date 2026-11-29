@@ -476,3 +476,15 @@ test('an upgrade of a call that the trace takes over text capture for follows th
   assert.deepEqual(facts[1]?.['prompt'], { known: false, gap: 'text_off' });
   assert.deepEqual(text, []);
 });
+
+test('the optional fields follow the same rule: the first output time and the length of the reasoning fill a null, and two numbers that differ are conflicting', () => {
+  const { store } = made();
+  recorded(store, { calls: [call('c1', { firstOutputAt: null, reasoningChars: null })] });
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { firstOutputAt: START + 1500, reasoningChars: 40 })] })), wrote({ trace: 't-session-1', updated: 1 }));
+  const view = store.person.readTrace('t-session-1');
+  assert.ok(view.ok);
+  assert.deepEqual([view.value.calls[0]?.firstOutputAt, view.value.calls[0]?.reasoningChars], [START + 1500, 40]);
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { firstOutputAt: START + 1600, reasoningChars: 40 })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { firstOutputAt: START + 1500, reasoningChars: 41 })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { firstOutputAt: null, reasoningChars: null })] })), wrote({ trace: 't-session-1', duplicates: 1 }));
+});
