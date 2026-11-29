@@ -14,7 +14,7 @@ import {
   checkRetention, isToolDetail, type CapName, type TextRole, type ToolDetail,
 } from './vocab.js';
 import { reactionsOf } from './views.js';
-import { Tombstones } from './tombstones.js';
+import { Tombstones, type Buried } from './tombstones.js';
 import { hasExactly, plainRecord } from '../../relay/src/read.js';
 
 /**
@@ -87,6 +87,14 @@ export interface Recorded {
   readonly skippedDeleted: number;
   /** How many tool calls named a call that is not in the record or in the trace, so nothing was written for them. */
   readonly orphanTools: number;
+  /** How many new calls the store left out because the trace had no room for them (the oldest new calls go first), as the importer counts `truncatedCalls`. They are also in the header. */
+  readonly truncatedCalls: number;
+  /** How many new tool calls the store left out for the same reason. */
+  readonly truncatedTools: number;
+  /** The lines that the importer of this record could not read. A record with no calls writes nothing, and says this. */
+  readonly skippedLines: number;
+  /** True once, on the first record of a trace after tombstones of it were dropped: what the person deleted may have come back. */
+  readonly tombstoneLost: boolean;
   /** True when tracing is off, so nothing was written. */
   readonly off: boolean;
 }
@@ -135,10 +143,10 @@ export interface Person extends ReadApi {
   /** The person removes a reaction. It is a new event, and the trace stays pinned. */
   removeReaction(request: { readonly trace: string; readonly call: number }): Answer<Reacted> | StoreFull;
   unpin(trace: string): Answer<{ readonly trace: string; readonly pinned: false }>;
-  deleteTrace(trace: string): Answer<{ readonly removed: 1; readonly tombstonesDropped: number }>;
+  deleteTrace(trace: string): Answer<{ readonly removed: 1; readonly tombstonesDropped: number; readonly tombstonesDroppedTraces: readonly string[] }>;
   /** Deletes the text of one trace, or of every trace when no trace is given. The facts stay. */
   deleteText(trace?: string | undefined): Answer<{ readonly traces: number }>;
-  clear(): Answer<{ readonly removed: number; readonly tombstonesDropped: number }>;
+  clear(): Answer<{ readonly removed: number; readonly tombstonesDropped: number; readonly tombstonesDroppedTraces: readonly string[] }>;
   /** The lines of the files, as a program that reads the files would see them: the header and the events, and the text records. */
   rawLines(trace: string): Answer<{ readonly facts: readonly string[]; readonly text: readonly string[] }>;
 }
@@ -208,8 +216,8 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
   const traces = new Map<string, TraceState>();
   /** The write ids of the traces that the person deleted, by engine and trace. A feed that writes a deleted call again is skipped. Expiry leaves none. */
   const tombstones = new Tombstones(caps.tombstones);
-  /** Buries a trace. Gives how many write ids of the tombstones had to be dropped to keep their cap. */
-  const bury = (trace: TraceState): number => tombstones.bury(trace.engine, trace.id, trace.events.flatMap(event => (event.kind === 'reaction' ? [] : [event.write])));
+  /** Buries a trace. Gives how many write ids of the tombstones had to be dropped to keep their cap, and the traces that lost some. */
+  const bury = (trace: TraceState): Buried => tombstones.bury(trace.engine, trace.id, trace.events.flatMap(event => (event.kind === 'reaction' ? [] : [event.write])));
   const now = (): number => Math.floor(clock());
 
   const bytesOf = (trace: TraceState): number => factBytesOf(trace) + trace.textBytes;
@@ -263,7 +271,7 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
   /** The write of one record. A throw that nothing below catches is a fault of the store, and `feed.record` gives it as `GAUGE_TRACE_INTERNAL`. */
   function recordNow(raw: RecordInput): RecordAnswer {
       if (!settings.enabled) {
-        return { ok: true, value: { trace: null, written: 0, duplicates: 0, updated: 0, conflicting: 0, skippedDeleted: 0, orphanTools: 0, off: true } };
+        return { ok: true, value: { trace: null, written: 0, duplicates: 0, updated: 0, conflicting: 0, skippedDeleted: 0, orphanTools: 0, truncatedCalls: 0, truncatedTools: 0, skippedLines: 0, tombstoneLost: false, off: true } };
       }
       const checked = checkRecord(raw);
       if (!checked.ok) return checked;
@@ -283,8 +291,8 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
         nextSeq: 1, nextTextSeq: 1, pinned: false, textDeleted: false, eventBytes: 0, textBytes: 0,
       };
       const feeds = [...new Set([...draft.feeds, ...input.feeds])];
-      // What an importer dropped: the latest value of each feed, where the feed of a record is its first feed, added over the feeds. A complete read after a half-written one therefore shows none.
-      const droppedBy = new Map(draft.droppedBy).set(input.feeds[0] ?? 'engine-log', { skippedLines: input.skippedLines, truncatedCalls: input.truncatedCalls, truncatedTools: input.truncatedTools });
+      // What an importer dropped: the latest value of each set of feeds, where the set of a record is its feeds in sorted order, added over the sets. A complete read after a half-written one therefore shows none.
+      const droppedBy = new Map(draft.droppedBy).set([...new Set(input.feeds)].sort().join('+'), { skippedLines: input.skippedLines, truncatedCalls: input.truncatedCalls, truncatedTools: input.truncatedTools });
       const dropped = { skippedLines: 0, truncatedCalls: 0, truncatedTools: 0 };
       for (const each of droppedBy.values()) { dropped.skippedLines += each.skippedLines; dropped.truncatedCalls += each.truncatedCalls; dropped.truncatedTools += each.truncatedTools; }
       const headerChanged = feeds.length !== draft.feeds.length || dropped.skippedLines !== draft.skippedLines || dropped.truncatedCalls !== draft.truncatedCalls || dropped.truncatedTools !== draft.truncatedTools;
@@ -468,10 +476,10 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
         if (cause instanceof RedactionFailure) return { ok: false, code: 'GAUGE_TRACE_INVALID', reason: where.part, index: where.index };
         return { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: where.part, index: where.index };
       }
-      const counts = { updated, conflicting, skippedDeleted, orphanTools, off: false };
+      const counts = { updated, conflicting, skippedDeleted, orphanTools, truncatedCalls: 0, truncatedTools: 0, skippedLines: input.skippedLines, off: false };
       // Nothing was written and there is no trace: no trace is made, and none is named.
-      if (events.length === 0 && replacements.size === 0 && existing === undefined) return { ok: true, value: { trace: null, written: 0, duplicates, ...counts } };
-      if (events.length === 0 && replacements.size === 0 && existing !== undefined && !headerChanged) return { ok: true, value: { trace: id, written: 0, duplicates, ...counts } };
+      if (events.length === 0 && replacements.size === 0 && existing === undefined) return { ok: true, value: { trace: null, written: 0, duplicates, ...counts, tombstoneLost: tombstones.takeLost(input.engine, id) } };
+      if (events.length === 0 && replacements.size === 0 && existing !== undefined && !headerChanged) return { ok: true, value: { trace: id, written: 0, duplicates, ...counts, tombstoneLost: tombstones.takeLost(input.engine, id) } };
 
       const projected: TraceState = { ...draft, feeds, ...dropped, eventBytes: draft.eventBytes + eventBytes, textBytes: draft.textBytes + textBytes };
       const room = overCap(projected, draft.events.length + events.length, factBytesOf(projected), projected.textBytes, existing);
@@ -503,7 +511,7 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
       totalBytes += bytesOf(draft) - before;
       if (existing === undefined) join(draft);
       traces.set(id, draft);
-      return { ok: true, value: { trace: id, written: events.length, duplicates, ...counts } };
+      return { ok: true, value: { trace: id, written: events.length, duplicates, ...counts, tombstoneLost: tombstones.takeLost(input.engine, id) } };
   }
 
   const feed = {
@@ -599,9 +607,9 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
       if (!isTraceId(id)) return invalid('trace');
       const gone = traces.get(id);
       if (gone === undefined) return unknown();
-      const tombstonesDropped = bury(gone);
+      const buried = bury(gone);
       remove(id);
-      return answer({ removed: 1 as const, tombstonesDropped });
+      return answer({ removed: 1 as const, tombstonesDropped: buried.dropped, tombstonesDroppedTraces: Object.freeze(buried.traces) });
     },
     deleteText: id => {
       let targets: TraceState[];
@@ -626,11 +634,16 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
     clear: () => {
       const removed = traces.size;
       let tombstonesDropped = 0;
-      for (const trace of traces.values()) tombstonesDropped += bury(trace);
+      const names: string[] = [];
+      for (const trace of traces.values()) {
+        const buried = bury(trace);
+        tombstonesDropped += buried.dropped;
+        for (const name of buried.traces) if (names.length < 20 && !names.includes(name)) names.push(name);
+      }
       traces.clear();
       totalBytes = 0;
       runs.clear();
-      return answer({ removed, tombstonesDropped });
+      return answer({ removed, tombstonesDropped, tombstonesDroppedTraces: Object.freeze(names) });
     },
     rawLines: id => {
       if (!isTraceId(id)) return invalid('trace');
