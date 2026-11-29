@@ -1,6 +1,6 @@
 import { gap, known, type Known } from './known.js';
 import type { CallInput, ImportOptions, ImportResult, ToolInput } from './feed.js';
-import { LOST_LINE, checkLog, count, isObj, isoMs, jsonLines, limitRecord, modelName, obj, own, readOptions, str, timeFrom, usableKey, type Obj } from './feed-read.js';
+import { LOST_USER_LINE, checkLog, count, isLost, isObj, isoMs, jsonLines, limitRecord, modelName, obj, own, readOptions, str, timeFrom, usableKey, type Obj } from './feed-read.js';
 import { categoryOf, toolName } from './tools.js';
 import type { Outcome } from './vocab.js';
 
@@ -79,11 +79,13 @@ export function importClaudeCode(text: string, options?: ImportOptions): ImportR
   let lastGroup: Group | undefined;
   /** True while a line that was lost has not met the line after it. What the lost line was is read from that line. */
   let lostLine = false;
+  /** True when a line of the person was among the lost lines. */
+  let lostUser = false;
   /** The prompt of a side chain (a helper of the engine). It is kept apart, so a helper never sets or replaces the prompt of the main chain. */
   let sidePrompt: string | null = null;
 
   for (const record of records) {
-    if (record === LOST_LINE) { lostLine = true; continue; }
+    if (isLost(record)) { lostLine = true; if (record === LOST_USER_LINE) lostUser = true; continue; }
     const type = str(record, 'type');
     if (type === 'api-request') {
       const requestId = str(record, 'requestId'), time = isoMs(own(record, 'timestamp'));
@@ -93,6 +95,7 @@ export function importClaudeCode(text: string, options?: ImportOptions): ImportR
       // A lost line before a prompt of the person may have been the end of the reply before it.
       if (lostLine && lastGroup !== undefined) lastGroup.textLost = true;
       lostLine = false;
+      lostUser = false;
       const side = own(record, 'isSidechain') === true;
       const content = own(obj(record, 'message'), 'content');
       if (typeof content === 'string') { if (side) sidePrompt = content; else { prompt = content; } }
@@ -112,13 +115,14 @@ export function importClaudeCode(text: string, options?: ImportOptions): ImportR
       const id = str(message, 'id') ?? str(record, 'requestId') ?? str(record, 'uuid');
       if (id === undefined || !usableKey(id)) { malformed += 1; continue; }
       let group = groups.get(id);
-      // A lost line before a line of a reply that is open was a line of that reply. A lost line before the first line of a call may have been its prompt.
-      const lostBefore = lostLine;
+      // A lost line before a line of a reply that is open was a line of that reply. A lost line before the first line of a call may have been the start of its reply, and the prompt of it too when the lost line was a line of the person.
+      const lostBefore = lostLine, lostUserBefore = lostUser;
       lostLine = false;
+      lostUser = false;
       if (group !== undefined && lostBefore) group.textLost = true;
       if (group === undefined) {
         const side = own(record, 'isSidechain') === true;
-        group = { id, prompt: side ? sidePrompt : prompt, promptLost: side ? false : lostBefore, requestId: str(record, 'requestId'), model: undefined, usage: undefined, stop: undefined, failed: false, texts: [], tools: [], lastTime: gap('not_in_feed'), textLost: false };
+        group = { id, prompt: side ? sidePrompt : prompt, promptLost: side ? false : lostBefore && lostUserBefore, requestId: str(record, 'requestId'), model: undefined, usage: undefined, stop: undefined, failed: false, texts: [], tools: [], lastTime: gap('not_in_feed'), textLost: lostBefore };
         groups.set(id, group);
       }
       lastGroup = group;

@@ -21,6 +21,10 @@ export type Obj = Readonly<Record<string, unknown>>;
 
 /** The place in a list of records of a line that was over the line cap and was not read. An importer that sees it knows that text before or after it may be lost. */
 export const LOST_LINE: Obj = Object.freeze({ lost: true });
+/** The same, for a line that was a line of the person: its start reads `"type":"user"`. A prompt may be lost with it. */
+export const LOST_USER_LINE: Obj = Object.freeze({ lost: true, user: true });
+export const isLost = (record: Obj): boolean => record === LOST_LINE || record === LOST_USER_LINE;
+const USER_START = /"type"\s*:\s*"user"/;
 
 export const isObj = (value: unknown): value is Obj => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -42,16 +46,16 @@ export function jsonLines(text: string): { readonly records: Obj[]; readonly mal
   const records: Obj[] = [];
   let malformed = 0, read = 0;
   // A line that cannot be read is counted, and it is left in its place in the list as `LOST_LINE`, so that an importer can tell which text near it may be lost.
-  const lose = (): void => { malformed += 1; records.push(LOST_LINE); };
+  const lose = (line: string): void => { malformed += 1; records.push(USER_START.test(line.slice(0, 400)) ? LOST_USER_LINE : LOST_LINE); };
   for (const line of text.split('\n')) {
     if (line.trim() === '') continue;
     read += 1;
-    if (read > MAX_IMPORT_LINES || line.length > MAX_LINE_CHARS) { lose(); continue; }
+    if (read > MAX_IMPORT_LINES || line.length > MAX_LINE_CHARS) { lose(line); continue; }
     try {
       const value: unknown = JSON.parse(line);
-      if (isObj(value)) records.push(value); else lose();
+      if (isObj(value)) records.push(value); else lose(line);
     } catch {
-      lose();
+      lose(line);
     }
   }
   return { records, malformed };

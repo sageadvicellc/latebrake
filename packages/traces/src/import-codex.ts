@@ -1,6 +1,6 @@
 import { gap, known, type Known } from './known.js';
 import type { CallInput, ImportOptions, ImportResult, ToolInput } from './feed.js';
-import { LOST_LINE, checkLog, count, epochMs, isObj, isoMs, jsonLines, limitRecord, list, modelName, obj, own, readOptions, str, usableKey, type Obj } from './feed-read.js';
+import { checkLog, isLost, count, epochMs, isObj, isoMs, jsonLines, limitRecord, list, modelName, obj, own, readOptions, str, usableKey, type Obj } from './feed-read.js';
 import { categoryOf, toolName } from './tools.js';
 import { MAX_TIME_MS, type Feed, type Outcome } from './vocab.js';
 
@@ -28,7 +28,7 @@ interface Draft {
   readonly startedAt: Known<number>;
   readonly endedAt: Known<number>;
   readonly tools: readonly ToolDraft[];
-  readonly lost: boolean;
+  lost: boolean;
   /** True when the call was closed with no usage record and no reply: the reply is not in the feed, and is not an empty reply. */
   readonly cut: boolean;
   firstOutputAt: number | null;
@@ -91,9 +91,13 @@ export function importCodex(input: { readonly rollout: string; readonly stream?:
   const outputs = new Map<string, string>();
   const state: { current: Turn | null } = { current: null };
   let model: unknown, session: string | undefined;
+  /** A line was lost where no turn was open, so it is the start of the first call of the next turn. */
+  let pending = false;
 
   const open = (id: string | undefined, start: Known<number>): Turn => {
     const turn: Turn = { id: id !== undefined && usableKey(id) && id.length <= 200 ? id : `turn-${turns.length + 1}`, start, cursor: start, prompt: null, ttft: undefined, aborted: false, lost: false, replies: [], replyEnd: undefined, tools: [], calls: [] };
+    turn.lost = pending;
+    pending = false;
     turns.push(turn);
     state.current = turn;
     return turn;
@@ -111,11 +115,15 @@ export function importCodex(input: { readonly rollout: string; readonly stream?:
   /** Closes what is left of a turn when it ends: a reply or a tool call that no usage record followed becomes a call with no usage. */
   const close = (turn: Turn, time: number | undefined): void => {
     if (turn.replies.length > 0 || turn.tools.length > 0 || (turn.calls.length === 0 && turn.prompt !== null)) finish(turn, undefined, time);
+    // A line that was lost after the last call of a turn may have been the end of that call.
+    const last = turn.calls.at(-1);
+    if (turn.lost && last !== undefined) { last.lost = true; turn.lost = false; } else if (turn.lost) { pending = true; turn.lost = false; }
   };
 
   for (const record of records) {
-    if (record === LOST_LINE) {
-      if (state.current !== null) state.current.lost = true;
+    if (isLost(record)) {
+      // A lost line belongs to the call that it falls in: the call that the next usage record closes. Where no turn is open, it is the start of the next call.
+      if (state.current !== null) state.current.lost = true; else pending = true;
       continue;
     }
     const type = str(record, 'type'), payload = obj(record, 'payload'), kind = str(payload, 'type'), time = isoMs(own(record, 'timestamp'));

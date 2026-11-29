@@ -191,3 +191,33 @@ test('a rollout cut after the prompt gives the call a response that is a gap and
   assert.ok(lost.ok);
   assert.deepEqual(lost.calls[0]?.prompt, gap('malformed'));
 });
+
+const ev = (payload: object) => JSON.stringify({ timestamp: '2026-11-20T11:00:00.000Z', type: 'event_msg', payload });
+const started = (id: string) => ev({ type: 'task_started', turn_id: id, started_at: 1795172402 });
+const said = (id: string, text: string) => ev({ type: 'item_completed', turn_id: id, item: { type: 'UserMessage', content: [{ type: 'input_text', text }] } });
+const answered = (id: string, text: string) => ev({ type: 'item_completed', turn_id: id, item: { type: 'AgentMessage', content: [{ type: 'output_text', text }] } });
+const used = (id: string) => ev({ type: 'token_usage_record', turn_id: id, usage: { input_tokens: 1, output_tokens: 2 } });
+const ended = (id: string) => ev({ type: 'task_complete', turn_id: id });
+const turn = (id: string) => [started(id), said(id, `ask ${id}`), answered(id, `answer ${id}`), used(id), ended(id)];
+const states = (lines: string[]) => {
+  const result = imported({ rollout: lines.join('\n') });
+  return result.calls.map(item => [item.key, item.prompt.known, item.response.known]);
+};
+
+test('a lost line before the first turn is the lost start of the first call, and poisons that call only', () => {
+  assert.deepEqual(states(['not json', ...turn('t1'), ...turn('t2')]), [['t1:1', false, false], ['t2:1', true, true]]);
+});
+
+test('a lost line between two turns poisons the first call of the turn after it, and not the last call of the turn before it', () => {
+  assert.deepEqual(states([...turn('t1'), 'not json', ...turn('t2'), ...turn('t3')]), [['t1:1', true, true], ['t2:1', false, false], ['t3:1', true, true]]);
+});
+
+test('a lost line after the last call of a turn, before the turn ends, poisons the last call of that turn', () => {
+  const lines = [started('t1'), said('t1', 'ask'), answered('t1', 'one'), used('t1'), 'not json', ended('t1'), ...turn('t2')];
+  assert.deepEqual(states(lines), [['t1:1', false, false], ['t2:1', true, true]]);
+});
+
+test('a lost line inside a call poisons that call, and a later call of the same turn stays known', () => {
+  const lines = [started('t1'), said('t1', 'ask'), answered('t1', 'one'), 'not json', used('t1'), answered('t1', 'two'), used('t1'), ended('t1')];
+  assert.deepEqual(states(lines), [['t1:1', false, false], ['t1:2', true, true]]);
+});
