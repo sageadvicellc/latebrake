@@ -35,8 +35,8 @@ test('a session that grows from 5,000 calls to 9,000, 18,000 and 30,000 is never
     const done = store.feed.record(record);
     assert.ok(done.ok, `${size}: ${JSON.stringify(done)}`);
     const view = value(store.person.readTrace('t-session-1'));
-    assert.equal(view.truncatedCalls, record.truncatedCalls + (done.ok ? done.value.truncatedCalls : 0), `${size}: the header counts what the importer and the store left out`);
-    assert.equal(view.truncatedTools, record.truncatedTools + (done.ok ? done.value.truncatedTools : 0));
+    assert.equal(view.truncatedCalls, size - view.calls.length, `${size}: the header counts the calls of the log that are not stored, and none that are`);
+    assert.equal(view.truncatedTools, size - view.tools.length);
     assert.ok(factBytes(store, 't-session-1') <= DEFAULT_CAPS.traceBytes, `${size}: the trace is within its cap`);
     if (size === 9_000) {
       assert.deepEqual(outcomeOf(store, 4_999), known('completed'), 'the call that was running is upgraded');

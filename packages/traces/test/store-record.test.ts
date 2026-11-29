@@ -271,7 +271,7 @@ test('a record is written whole or not at all: a cap that it would pass refuses 
   assert.deepEqual(store.feed.record(input({ calls: [call('1'), call('2'), call('3'), call('4')] })), wrote({ trace: null, truncatedCalls: 4 }));
   assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
   ({ store } = small({ textBytes: 20 }));
-  assert.deepEqual(store.feed.record(input({ calls: [call('1', { response: known('x'.repeat(100)) })] })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'text_bytes' });
+  assert.deepEqual(store.feed.record(input({ calls: [call('1', { response: known('x '.repeat(100)) })] })), wrote({ trace: null, truncatedCalls: 1 }), 'a text that does not fit leaves its call out');
   ({ store } = small({ traces: 1 }));
   assert.equal(store.feed.record(input()).ok, true);
   assert.deepEqual(store.feed.record(input({ session: 'session-2' })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'traces' });
@@ -292,7 +292,7 @@ test('with text capture off no text of any role is written, not even the argumen
   assert.equal(facts[2]?.['name'], 'Read');
 });
 
-test('a full store runs retention at once, and refuses only when retention frees too little', () => {
+test('a full store runs retention at once, and leaves a call out only when retention frees too little', () => {
   const { store, time } = made({ caps: { storeBytes: 2400 } });
   recorded(store, { session: 'session-1', calls: [call('c1', { endedAt: known(START + 1000) })] });
   assert.equal(store.feed.record(input({ session: 'session-2', calls: [call('c1', { endedAt: known(START + 2000) })] })).ok, true);
@@ -302,7 +302,7 @@ test('a full store runs retention at once, and refuses only when retention frees
   assert.equal(store.feed.record(input({ session: 'session-3', calls: [call('c1', { endedAt: known(START + 40 * DAY) })] })).ok, true, 'the two old traces went to make room');
   assert.deepEqual(names(), ['t-session-3']);
   const tight = made({ caps: { storeBytes: 400 } });
-  assert.deepEqual(tight.store.feed.record(input()), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'store_bytes' });
+  assert.deepEqual(tight.store.feed.record(input()), wrote({ trace: null, truncatedCalls: 1 }), 'a call that cannot fit is left out and counted, and the record is not refused');
 });
 
 test('a text of 6 MiB with no break in it is written, and the record does not throw', () => {
@@ -314,8 +314,9 @@ test('a text of 6 MiB with no break in it is written, and the record does not th
 
 test('a failure inside the pass is a coded refusal that names the call, and nothing is written', () => {
   const { store } = made({ redactor: () => { throw new RangeError('stack'); } });
+  // The window reaches the newest call first, so the refusal names the call that it was making when the pass failed.
   const done = store.feed.record(input({ calls: [call('c1', { prompt: known('fine') }), call('c2')] }));
-  assert.deepEqual(done, { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'calls', index: 0 });
+  assert.deepEqual(done, { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'calls', index: 1 });
   assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
 });
 
@@ -386,17 +387,16 @@ test('the tombstones are bounded: past the cap the oldest go first, and what wen
   assert.deepEqual(store.feed.record(input({ session: 'sd' })), wrote({ trace: null, written: 0, skippedDeleted: 1 }));
 });
 
-test('a write that is refused changes nothing, also when the store is full of traces that retention could remove', () => {
+test('a record that fits only in part writes the newest calls that fit, after retention made room, and counts the rest', () => {
   const { store, time } = made({ caps: { storeBytes: 1500 } });
   const old = recorded(store, { session: 'old' });
   time.advance(40 * DAY);
-  const refused = store.feed.record(input({ session: 'big', calls: [call('1'), call('2'), call('3')] }));
-  assert.deepEqual(refused, { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'store_bytes' });
-  assert.ok(store.person.readTrace(old).ok, 'the old trace is still there, since nothing was written');
-  const status = store.person.status();
-  assert.ok(status.ok && status.value.traces === 1);
-  assert.equal(store.feed.record(input({ session: 'small' })).ok, true);
+  const done = store.feed.record(input({ session: 'big', calls: [call('1'), call('2'), call('3')] }));
+  assert.ok(done.ok, JSON.stringify(done));
+  assert.ok(done.ok && done.value.written >= 1 && done.value.written < 3 && done.value.truncatedCalls === 3 - done.value.written);
   assert.equal(store.person.readTrace(old).ok, false, 'a write that is made runs retention');
+  const status = store.person.status();
+  assert.ok(status.ok && status.value.traces === 1 && status.value.bytes <= 1500);
 });
 
 const partial = (key: string) => call(key, {
@@ -650,40 +650,35 @@ test('a clear that has to drop tombstones adds up what it dropped', () => {
   assert.deepEqual(store.person.clear(), { ok: true, value: { removed: 2, tombstonesDropped: 3, tombstonesDroppedTraces: ['t-sa'] } });
 });
 
-/** A redactor that works for the first `good` calls of it, and then does what the test says. */
-const failing = (good: number, how: 'throw' | 'garbage') => {
-  let used = 0;
-  return ((text: string, options?: Parameters<typeof redact>[1]) => {
-    used += 1;
-    if (used <= good) return redact(text, options);
-    if (how === 'throw') throw new RangeError('stack');
-    return { text: 5, counts: undefined, total: 0 } as unknown as ReturnType<typeof redact>;
-  }) as typeof redact;
-};
+/** A redactor that works until it sees the word BOOM in a text, and then does what the test says. */
+const failing = (how: 'throw' | 'garbage') => ((text: string, options?: Parameters<typeof redact>[1]) => {
+  if (!text.includes('BOOM')) return redact(text, options);
+  if (how === 'throw') throw new RangeError('stack');
+  return { text: 5, counts: undefined, total: 0 } as unknown as ReturnType<typeof redact>;
+}) as typeof redact;
 
 test('a failure of the pass at the fourth call of the list is a refusal that names that call, and nothing is written', () => {
-  const calls = ['c1', 'c2', 'c3', 'c4', 'c5'].map(key => call(key, { response: gap('not_in_feed') }));
-  // One text is redacted for each call, so the fourth call is the fourth use of the pass.
-  const { store } = made({ redactor: failing(3, 'throw') });
+  const calls = ['c1', 'c2', 'c3', 'c4', 'c5'].map(key => call(key, { response: gap('not_in_feed'), prompt: known(key === 'c4' ? 'a BOOM' : 'fine') }));
+  const { store } = made({ redactor: failing('throw') });
   assert.deepEqual(store.feed.record(input({ calls })), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'calls', index: 3 });
   assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
 });
 
 test('a failure of the pass in the list of tool calls is a refusal that names the tool call, and nothing is written', () => {
-  const { store } = made({ toolDetail: 'full', redactor: failing(2, 'throw') });
-  const done = store.feed.record(input({ calls: [call('c1', { prompt: gap('not_in_feed'), response: gap('not_in_feed') })], tools: [tool({ name: 'Read' }), tool({ name: 'Write' })] }));
-  assert.deepEqual(done, { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'tools', index: 0 });
+  const { store } = made({ toolDetail: 'full', redactor: failing('throw') });
+  const done = store.feed.record(input({ calls: [call('c1', { prompt: gap('not_in_feed'), response: gap('not_in_feed') })], tools: [tool({ name: 'Read' }), tool({ name: 'Write', input: 'BOOM' })] }));
+  assert.deepEqual(done, { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'tools', index: 1 });
   assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
 });
 
 test('any other failure inside a record is GAUGE_TRACE_INTERNAL, not an invalid record, in the calls, in the tools, and at the fourth call, and nothing is written', () => {
-  const calls = ['c1', 'c2', 'c3', 'c4', 'c5'].map(key => call(key, { response: gap('not_in_feed') }));
-  const inCalls = made({ redactor: failing(3, 'garbage') });
+  const calls = ['c1', 'c2', 'c3', 'c4', 'c5'].map(key => call(key, { response: gap('not_in_feed'), prompt: known(key === 'c4' ? 'a BOOM' : 'fine') }));
+  const inCalls = made({ redactor: failing('garbage') });
   assert.deepEqual(inCalls.store.feed.record(input({ calls })), { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: 'calls', index: 3 });
-  const first = made({ redactor: failing(0, 'garbage') });
-  assert.deepEqual(first.store.feed.record(input()), { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: 'calls', index: 0 });
-  const inTools = made({ toolDetail: 'full', redactor: failing(2, 'garbage') });
-  assert.deepEqual(inTools.store.feed.record(input({ calls: [call('c1', { prompt: gap('not_in_feed'), response: gap('not_in_feed') })], tools: [tool({ name: 'Read' })] })), { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: 'tools', index: 0 });
+  const first = made({ redactor: failing('garbage') });
+  assert.deepEqual(first.store.feed.record(input({ calls: [call('c1', { prompt: known('BOOM') })] })), { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: 'calls', index: 0 });
+  const inTools = made({ toolDetail: 'full', redactor: failing('garbage') });
+  assert.deepEqual(inTools.store.feed.record(input({ calls: [call('c1', { prompt: gap('not_in_feed'), response: gap('not_in_feed') })], tools: [tool({ name: 'Read', input: 'BOOM' })] })), { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: 'tools', index: 0 });
   for (const each of [inCalls, first, inTools]) assert.deepEqual(each.store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
 });
 
@@ -708,7 +703,7 @@ test('the text that the person deleted frees its bytes in the store, so a record
   const { store } = made({ caps: { storeBytes: a.facts + a.text + Math.floor(b.facts / 2) } });
   const first = recorded(store, { session: 'a', ...big });
   const quiet = { session: 'b', calls: [call('c1', { prompt: gap('not_in_feed'), response: gap('not_in_feed') })] };
-  assert.deepEqual(store.feed.record(input(quiet)), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'store_bytes' });
+  assert.deepEqual(store.feed.record(input(quiet)), wrote({ trace: null, truncatedCalls: 1 }));
   assert.deepEqual(store.person.deleteText(first), { ok: true, value: { traces: 1 } });
   assert.equal(store.feed.record(input(quiet)).ok, true);
 });
@@ -723,7 +718,9 @@ test('the bytes of a trace whose text was deleted leave the store whole when the
   store.person.deleteText(first);
   store.person.deleteTrace(first);
   // The store is empty. A record of sixteen calls is larger than the cap, and smaller than the cap with the text of the first added, and the counted total must be zero, not less than zero.
-  assert.deepEqual(store.feed.record(input(sixteen)), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'store_bytes' });
+  const done = store.feed.record(input(sixteen));
+  assert.ok(done.ok && done.value.truncatedCalls > 0 && done.value.written < 16, 'the record is larger than the store, so some of it is left out');
+  assert.ok(value(store.person.status()).bytes <= a.facts + a.text + 10);
   assert.equal(store.feed.record(input({ session: 'd', calls: [call('c1', { prompt: gap('not_in_feed'), response: gap('not_in_feed') })] })).ok, true);
 });
 

@@ -10,13 +10,13 @@ import { createReads, answer, invalid, isTraceId, unknown, type Answer, type Rea
 import { createGaugeTraces, type GaugeAccess, type GaugeTraces } from './reader.js';
 import { eventLine, factBytesOf, headerLine, lineBytes, textLine, type CallEvent, type ReactionEvent, type StoredEvent, type TextMark, type TextRecord, type ToolEvent, type TraceState } from './trace-state.js';
 import {
-  DEFAULT_RETENTION_DAYS, DEFAULT_TOOL_DETAIL, MAX_EVENTS_PER_TRACE, MAX_TOMBSTONES, MAX_GROUPS, MAX_KEYSTONES, MAX_KEYSTONE_BYTES, MAX_STORE_BYTES, MAX_TEXT_BYTES, MAX_TEXT_FILE_BYTES, MAX_TRACES, MAX_TRACE_BYTES,
+  DEFAULT_RETENTION_DAYS, DEFAULT_TOOL_DETAIL, MAX_EVENTS_PER_TRACE, MAX_TOMBSTONES, MAX_GROUPS, MAX_KEYSTONES, MAX_KEYSTONE_BYTES, MAX_STORE_BYTES, MAX_TEXT_BYTES, MAX_TIME_MS, MAX_TEXT_FILE_BYTES, MAX_TRACES, MAX_TRACE_BYTES,
   checkRetention, isToolDetail, type CapName, type TextRole, type ToolDetail,
 } from './vocab.js';
 import { reactionsOf } from './views.js';
 import { Tombstones, type Buried } from './tombstones.js';
 import { fitWindow, type WindowCall, type WindowTool } from './window.js';
-import { HEADER_ROOM, SLACK, callLineBytes, toolLineBytes } from './feed-read.js';
+import { HEADER_ROOM, SLACK, callLineBytes, storedCallLineBytes, toolLineBytes } from './feed-read.js';
 import { hasExactly, plainRecord } from '../../relay/src/read.js';
 
 /**
@@ -295,51 +295,8 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
         id, engine: input.engine, harness: input.harness, session: input.session, run: input.run, route: input.route, createdAt: at0, writtenAt: at0, feeds: [], droppedBy: new Map(), skippedLines: 0, truncatedCalls: 0, truncatedTools: 0, events: [], texts: [], writes: new Map(),
         nextSeq: 1, nextTextSeq: 1, pinned: false, textDeleted: false, eventBytes: 0, textBytes: 0,
       };
-      // The room that the trace has left. A call or a tool call that is new takes room, and the newest of the new ones that fit are kept: a trace that merely grew is not refused for its size. A copy of a call that is stored
-      // is an update, and its room is taken first. The slack is kept free for the updates of later records and for the reactions of the person.
-      const slack = Math.min(SLACK, Math.floor(caps.traceBytes / 16));
-      const callWrites = input.calls.map(item => hash(`call:${item.key}`));
-      const toolWrites: string[] = [];
-      const ordinalOf = new Map<string, number>();
-      for (const item of input.tools) {
-        const ordinal = (ordinalOf.get(item.call ?? '') ?? 0) + 1;
-        ordinalOf.set(item.call ?? '', ordinal);
-        toolWrites.push(hash(`tool:${item.call === null ? '' : `c:${item.call}`}:${ordinal}`));
-      }
-      const known_ = (write: string): boolean => draft.writes.has(write);
-      let bytesLeft = caps.traceBytes - (existing === undefined ? HEADER_ROOM : factBytesOf(existing)) - slack;
-      const inCalls = new Set<string>();
-      const callWindow: WindowCall[] = input.calls.map((item, index) => {
-        const write = callWrites[index] as string;
-        if (tombstones.has(input.engine, id, write) || inCalls.has(write)) return { key: item.key, bytes: 0, fresh: false };
-        inCalls.add(write);
-        const at = draft.writes.get(write);
-        if (at !== undefined) {
-          const stored = draft.events[at - 1];
-          if (stored?.kind === 'call') bytesLeft -= Math.max(0, callLineBytes(item) - lineBytes(eventLine(stored)));
-          return { key: item.key, bytes: 0, fresh: false };
-        }
-        return { key: item.key, bytes: callLineBytes(item), fresh: true };
-      });
-      const toolWindow: WindowTool[] = input.tools.map((item, index) => {
-        const write = toolWrites[index] as string;
-        const callWrite = item.call === null ? undefined : hash(`call:${item.call}`);
-        const buried = tombstones.has(input.engine, id, write) || (callWrite !== undefined && tombstones.has(input.engine, id, callWrite));
-        const owned = callWrite === undefined || known_(callWrite) || inCalls.has(callWrite);
-        if (buried || known_(write) || !owned) return { call: item.call, bytes: 0, fresh: false };
-        return { call: item.call, bytes: toolLineBytes(item, settings.toolDetail), fresh: true };
-      });
-      const window = fitWindow(callWindow, toolWindow, bytesLeft, caps.traceEvents - draft.events.length);
-      const trimmedCalls = callWindow.reduce((sum, item, index) => sum + (item.fresh && window.calls[index] !== true ? 1 : 0), 0);
-      const trimmedTools = toolWindow.reduce((sum, item, index) => sum + (item.fresh && window.tools[index] !== true ? 1 : 0), 0);
-      const feeds = [...new Set([...draft.feeds, ...input.feeds])];
-      // What an importer dropped: the latest value of each feed, where the feed of a record is the engine log when the record holds it, and else its feeds in sorted order, added over the feeds. A complete read after a half-written one therefore shows none.
-      const droppedBy = new Map(draft.droppedBy).set(feedKey(input.feeds), { skippedLines: input.skippedLines, truncatedCalls: input.truncatedCalls + trimmedCalls, truncatedTools: input.truncatedTools + trimmedTools });
-      const dropped = { skippedLines: 0, truncatedCalls: 0, truncatedTools: 0 };
-      for (const each of droppedBy.values()) { dropped.skippedLines += each.skippedLines; dropped.truncatedCalls += each.truncatedCalls; dropped.truncatedTools += each.truncatedTools; }
-      const headerChanged = feeds.length !== draft.feeds.length || dropped.skippedLines !== draft.skippedLines || dropped.truncatedCalls !== draft.truncatedCalls || dropped.truncatedTools !== draft.truncatedTools;
       const events: StoredEvent[] = [], texts: TextRecord[] = [], writes = new Map<string, number>();
-      let seq = draft.nextSeq, textSeq = draft.nextTextSeq, duplicates = 0, skippedDeleted = 0, orphanTools = 0, eventBytes = 0, textBytes = 0;
+      let seq = draft.nextSeq, textSeq = draft.nextTextSeq, duplicates = 0, skippedDeleted = 0, skippedDeletedTools = 0, orphanTools = 0, callsInRecord = 0, toolsInRecord = 0, eventBytes = 0, textBytes = 0;
       const buriedWrite = (write: string): boolean => tombstones.has(input.engine, id, write);
       const seen = (write: string): number | undefined => draft.writes.get(write) ?? writes.get(write);
 
@@ -363,8 +320,11 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
         texts.push(record);
         textBytes += lineBytes(textLine(record));
       };
-      const textMark = (field: Known<string>, event: number, at: number, role: TextRole): { mark: Known<TextMark>; counts: RedactionCounts } => {
-        const prepared = prepareText(field);
+      /** The texts that the window already made, by the place of the item in the record. A text is made once, and an item that is left out never keeps one. */
+      const made_ = new Map<string, PreparedText>();
+      const prep = (key: string, field: Known<string>): PreparedText => { let item = made_.get(key); if (item === undefined) { item = prepareText(field); made_.set(key, item); } return item; };
+      const textMark = (field: Known<string>, event: number, at: number, role: TextRole, key?: string): { mark: Known<TextMark>; counts: RedactionCounts } => {
+        const prepared = key === undefined ? prepareText(field) : prep(key, field);
         emitText(prepared, event, at, role);
         return prepared;
       };
@@ -385,11 +345,11 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
        * its number: each field that the copy knows is taken from the copy, and each field that it does not know stays. Any other copy is read by this rule: a known field stays, a gap that the copy knows is filled, and two known values
        * that differ are a conflict that writes nothing of the call. A call with nothing to add is a duplicate.
        */
-      const again = (stored: CallEvent, call: RecordInput['calls'][number]): 'same' | 'updated' | 'conflicting' => {
+      const again = (stored: CallEvent, call: RecordInput['calls'][number], index: number): 'same' | 'updated' | 'conflicting' => {
         // A call is running when its end is a gap, or when its outcome is a gap that says it is not over: `not_finished` or `not_reported`. A gap that is permanent (`not_in_feed`, or an outcome that was not understood) is not.
         const provisional = !isKnown(stored.endedAt) || (!isKnown(stored.outcome) && (stored.outcome.gap === 'not_finished' || stored.outcome.gap === 'not_reported'));
         // The texts of the copy are redacted and cut once, and compared with the stored ones in the unit that is stored: bytes of the text as it is written.
-        const preparedPrompt = prepareText(call.prompt), preparedResponse = prepareText(call.response);
+        const preparedPrompt = prep(`c${index}p`, call.prompt), preparedResponse = prep(`c${index}r`, call.response);
         // A copy is newer when no field that grows is smaller, and one of them is larger: its end is the same or later, and its output tokens are not fewer, and its texts are not smaller, and at least one of them is more. A field that
         // one of the two does not know is not compared. Only a newer copy replaces a running call, so an older copy that comes late changes nothing, and a copy that is the same as the stored call fills what is missing and no more.
         const order = (old: number | undefined, incoming: number | undefined): -1 | 0 | 1 => (old === undefined || incoming === undefined ? 0 : incoming > old ? 1 : incoming < old ? -1 : 0);
@@ -453,7 +413,74 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
 
       const where: { part: 'calls' | 'tools'; index: number } = { part: 'calls', index: 0 };
       const touched = new Set<string>();
+      // What the window left out, as the loops below read it.
+      let keepCall: boolean[] = [], keepTool: boolean[] = [], trimmedCalls = 0, trimmedTools = 0;
       try {
+      // The room that the trace has left. A call or a tool call that is new takes room, and the newest of the new ones that fit are kept: a trace that merely grew is not refused for its size. A copy of a call that is stored is an
+      // update, and its room is taken first. The slack is kept free for the updates of later records and for the reactions of the person. The facts, the text, the store, and the events each have a room.
+      const slack = Math.min(SLACK, Math.floor(caps.traceBytes / 16)), textSlack = Math.min(4 * SLACK, Math.floor(caps.textBytes / 16));
+      const callWrites = input.calls.map(item => hash(`call:${item.key}`));
+      const toolWrites: string[] = [];
+      const ordinalOf = new Map<string, number>();
+      for (const item of input.tools) {
+        const ordinal = (ordinalOf.get(item.call ?? '') ?? 0) + 1;
+        ordinalOf.set(item.call ?? '', ordinal);
+        toolWrites.push(hash(`tool:${item.call === null ? '' : `c:${item.call}`}:${ordinal}`));
+      }
+      const textOf = (record: { readonly role: TextRole; readonly text: string; readonly cut: boolean; readonly redactions: number } | undefined): number =>
+        (record === undefined ? 0 : lineBytes(textLine({ seq: MAX_EVENTS_PER_TRACE, at: MAX_TIME_MS, event: MAX_EVENTS_PER_TRACE, ...record })));
+      const textCost = (item: PreparedText, role: TextRole): number => (item.record === undefined ? 0 : textOf({ role, ...item.record }));
+      const asField = (text: string | null): Known<string> => (text === null ? gap('not_in_feed') : known(text));
+      let factsLeft = caps.traceBytes - (existing === undefined ? HEADER_ROOM : factBytesOf(existing)) - slack;
+      let textLeft = caps.textBytes - draft.textBytes - textSlack;
+      let storeLeft = caps.storeBytes - totalBytes;
+      const inCalls = new Set<string>();
+      const callWindow: WindowCall[] = input.calls.map((item, index) => {
+        const write = callWrites[index] as string;
+        if (buriedWrite(write) || inCalls.has(write)) return { key: item.key, fresh: false, cost: () => ({ facts: 0, text: 0 }) };
+        inCalls.add(write);
+        const at = draft.writes.get(write);
+        if (at !== undefined) {
+          // A copy of a stored call asks for what it would add to the stored lines, and a copy that is the same asks for nothing.
+          const stored = draft.events[at - 1];
+          if (stored?.kind === 'call') {
+            where.part = 'calls'; where.index = index;
+            const promptNow = prep(`c${index}p`, item.prompt), responseNow = prep(`c${index}r`, item.response);
+            const facts = Math.max(0, storedCallLineBytes({ ...item, prompt: promptNow.mark, response: responseNow.mark }) - storedCallLineBytes(stored));
+            const was = textsOf(stored.seq).reduce((sum, record) => sum + textOf(record), 0);
+            const text = Math.max(0, textCost(promptNow, 'prompt') + textCost(responseNow, 'reply') - was);
+            factsLeft -= facts; textLeft -= text; storeLeft -= facts + text;
+          }
+          return { key: item.key, fresh: false, cost: () => ({ facts: 0, text: 0 }) };
+        }
+        return { key: item.key, fresh: true, cost: () => { where.part = 'calls'; where.index = index; return { facts: callLineBytes(item), text: textCost(prep(`c${index}p`, item.prompt), 'prompt') + textCost(prep(`c${index}r`, item.response), 'reply') }; } };
+      });
+      const toolWindow: WindowTool[] = input.tools.map((item, index) => {
+        const write = toolWrites[index] as string;
+        const callWrite = item.call === null ? undefined : hash(`call:${item.call}`);
+        const buried = buriedWrite(write) || (callWrite !== undefined && buriedWrite(callWrite));
+        const owned = callWrite === undefined || draft.writes.has(callWrite) || inCalls.has(callWrite);
+        if (buried || draft.writes.has(write) || !owned) return { call: item.call, fresh: false, cost: () => ({ facts: 0, text: 0 }) };
+        return {
+          call: item.call, fresh: true,
+          cost: () => {
+            where.part = 'tools'; where.index = index;
+            const full = settings.toolDetail === 'full';
+            return { facts: toolLineBytes(item, settings.toolDetail), text: full ? textCost(prep(`t${index}i`, asField(item.input)), 'tool_input') + textCost(prep(`t${index}o`, asField(item.output)), 'tool_output') : 0 };
+          },
+        };
+      });
+      const reclaimable = (): number => expirable(id).reduce((sum, trace) => sum + bytesOf(trace), 0);
+      const window = fitWindow(callWindow, toolWindow, { facts: factsLeft, text: textLeft, store: storeLeft, events: caps.traceEvents - draft.events.length, more: reclaimable });
+      keepCall = window.calls;
+      keepTool = window.tools;
+      trimmedCalls = callWindow.reduce((sum, item, index) => sum + (item.fresh && keepCall[index] !== true ? 1 : 0), 0);
+      trimmedTools = toolWindow.reduce((sum, item, index) => sum + (item.fresh && keepTool[index] !== true ? 1 : 0), 0);
+      // The text of an item that was left out is not kept.
+      for (const key of [...made_.keys()]) {
+        const index = Number(key.slice(1, -1));
+        if (key.startsWith('c') ? callWindow[index]?.fresh === true && keepCall[index] !== true : toolWindow[index]?.fresh === true && keepTool[index] !== true) made_.delete(key);
+      }
       for (const [index, call] of input.calls.entries()) {
         where.index = index;
         const write = callWrites[index] as string;
@@ -461,18 +488,19 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
         if (touched.has(write)) { conflicting += 1; continue; }
         touched.add(write);
         const found = draft.writes.get(write);
-        if (found === undefined && window.calls[index] !== true) continue;
+        if (found === undefined && keepCall[index] !== true) continue;
         if (found !== undefined) {
           const stored = draft.events[found - 1];
           if (stored?.kind !== 'call') { conflicting += 1; continue; }
-          const verdict = again(stored, call);
+          callsInRecord += 1;
+          const verdict = again(stored, call, index);
           if (verdict === 'same') duplicates += 1; else if (verdict === 'updated') updated += 1; else conflicting += 1;
           continue;
         }
         const at = clampTime(isKnown(call.endedAt) ? call.endedAt.value : isKnown(call.startedAt) ? call.startedAt.value : at0);
         const number = seq;
         seq += 1;
-        const prompt = textMark(call.prompt, number, at, 'prompt'), response = textMark(call.response, number, at, 'reply');
+        const prompt = textMark(call.prompt, number, at, 'prompt', `c${index}p`), response = textMark(call.response, number, at, 'reply', `c${index}r`);
         const model: Known<string> = isKnown(call.model) ? modelName(call.model.value) : call.model;
         writes.set(write, number);
         push({
@@ -489,9 +517,9 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
         const write = toolWrites[index] as string;
         const callWrite = tool.call === null ? undefined : hash(`call:${tool.call}`);
         // A tool call of a call that was deleted is skipped with it, also when the tool call itself is new.
-        if (buriedWrite(write) || (callWrite !== undefined && buriedWrite(callWrite))) { skippedDeleted += 1; continue; }
-        if (seen(write) !== undefined) { duplicates += 1; continue; }
-        if (window.tools[index] !== true) continue;
+        if (buriedWrite(write) || (callWrite !== undefined && buriedWrite(callWrite))) { skippedDeleted += 1; skippedDeletedTools += 1; continue; }
+        if (seen(write) !== undefined) { duplicates += 1; toolsInRecord += 1; continue; }
+        if (keepTool[index] !== true) continue;
         const owner = callWrite === undefined ? undefined : seen(callWrite);
         // A tool call that names a call that is nowhere is not written as a tool call of no call.
         if (callWrite !== undefined && owner === undefined) { orphanTools += 1; continue; }
@@ -511,7 +539,7 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
         let inputMark: Known<TextMark> | null = null, outputMark: Known<TextMark> | null = null;
         if (settings.toolDetail === 'full') {
           const asInput = tool.input === null ? gap('not_in_feed') : known(tool.input), asOutput = tool.output === null ? gap('not_in_feed') : known(tool.output);
-          const a = textMark(asInput, number, at, 'tool_input'), b = textMark(asOutput, number, at, 'tool_output');
+          const a = textMark(asInput, number, at, 'tool_input', `t${index}i`), b = textMark(asOutput, number, at, 'tool_output', `t${index}o`);
           inputMark = a.mark;
           outputMark = b.mark;
           counts = addCounts(counts, addCounts(a.counts, b.counts));
@@ -524,6 +552,20 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
         if (cause instanceof RedactionFailure) return { ok: false, code: 'GAUGE_TRACE_INVALID', reason: where.part, index: where.index };
         return { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: where.part, index: where.index };
       }
+      // What an importer dropped: the latest value of each feed, where the feed of a record is the engine log when the record holds it, and else its feeds in sorted order, added over the feeds. A complete read after a half-written one
+      // therefore shows none. For the engine log, what is dropped is the real gap of the trace: the calls and tool calls of the log that are not stored, never counting those that are.
+      const feeds = [...new Set([...draft.feeds, ...input.feeds])];
+      const feedName = feedKey(input.feeds);
+      let storedCalls = events.filter(event => event.kind === 'call').length, storedTools = events.filter(event => event.kind === 'tool').length;
+      for (const event of draft.events) { if (event.kind === 'call') storedCalls += 1; else if (event.kind === 'tool') storedTools += 1; }
+      // The calls that the importer cut are a gap only where they are not stored: a stored call that this record does not hold is one that the importer cut, and the stored calls make up for the cut.
+      const newCalls = events.filter(event => event.kind === 'call').length, newTools = events.length - newCalls - events.filter(event => event.kind === 'reaction').length;
+      const gapCalls = feedName === 'engine-log' ? trimmedCalls + Math.max(0, input.truncatedCalls - Math.max(0, storedCalls - callsInRecord - newCalls)) : input.truncatedCalls + trimmedCalls;
+      const gapTools = feedName === 'engine-log' ? trimmedTools + Math.max(0, input.truncatedTools - Math.max(0, storedTools - toolsInRecord - newTools)) : input.truncatedTools + trimmedTools;
+      const droppedBy = new Map(draft.droppedBy).set(feedName, { skippedLines: input.skippedLines, truncatedCalls: gapCalls, truncatedTools: gapTools });
+      const dropped = { skippedLines: 0, truncatedCalls: 0, truncatedTools: 0 };
+      for (const each of droppedBy.values()) { dropped.skippedLines += each.skippedLines; dropped.truncatedCalls += each.truncatedCalls; dropped.truncatedTools += each.truncatedTools; }
+      const headerChanged = feeds.length !== draft.feeds.length || dropped.skippedLines !== draft.skippedLines || dropped.truncatedCalls !== draft.truncatedCalls || dropped.truncatedTools !== draft.truncatedTools;
       const counts = { updated, conflicting, skippedDeleted, orphanTools, truncatedCalls: trimmedCalls, truncatedTools: trimmedTools, skippedLines: input.skippedLines, off: false };
       // Nothing was written and there is no trace: no trace is made, and none is named.
       if (events.length === 0 && replacements.size === 0 && existing === undefined) return { ok: true, value: { trace: null, written: 0, duplicates, ...counts, tombstoneLost: tombstones.takeLost(input.engine, id) } };

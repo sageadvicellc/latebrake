@@ -128,10 +128,32 @@ const textMark = (size: number): unknown => ({ known: true, value: { bytes: Math
 const markOf = (field: Known<string>): unknown => (isKnown(field) ? textMark(field.value.length) : field);
 const WRITE = '0'.repeat(32);
 
-/** The most bytes that the line of a call in the trace file takes, from the call itself: its figures as they are, and its two texts as the largest mark. The line is a line of facts, so no text is in it. */
-export function callLineBytes(call: CallInput): number {
-  const line = JSON.stringify({ v: 1, seq: MAX_EVENTS_PER_TRACE, write: WRITE, at: MAX_TIME_MS, kind: 'call', model: call.model, tokens: call.tokens, startedAt: call.startedAt, endedAt: call.endedAt, firstOutputAt: call.firstOutputAt, outcome: call.outcome, prompt: markOf(call.prompt), response: markOf(call.response), reasoningChars: call.reasoningChars, redactions: WORST_REDACTIONS });
+/** The parts of the line of a call that the estimate reads: a call that is given, or a call that is stored. */
+interface CallParts {
+  readonly model: Known<string>;
+  readonly tokens: CallInput['tokens'];
+  readonly startedAt: Known<number>;
+  readonly endedAt: Known<number>;
+  readonly firstOutputAt: number | null;
+  readonly outcome: CallInput['outcome'];
+  readonly prompt: unknown;
+  readonly response: unknown;
+  readonly reasoningChars: number | null;
+}
+
+const callLine = (call: CallParts): number => {
+  const line = JSON.stringify({ v: 1, seq: MAX_EVENTS_PER_TRACE, write: WRITE, at: MAX_TIME_MS, kind: 'call', model: call.model, tokens: call.tokens, startedAt: call.startedAt, endedAt: call.endedAt, firstOutputAt: call.firstOutputAt, outcome: call.outcome, prompt: call.prompt, response: call.response, reasoningChars: call.reasoningChars, redactions: WORST_REDACTIONS });
   return line.length + 1;
+};
+
+/** The most bytes that the line of a call in the trace file takes, from the call itself: its figures as they are, and its two texts as the mark of their length. The line is a line of facts, so no text is in it. */
+export function callLineBytes(call: CallInput): number {
+  return callLine({ ...call, prompt: markOf(call.prompt), response: markOf(call.response) });
+}
+
+/** The same estimate for a call that is stored, with the marks that it has. A copy that is the same as the stored call has the same estimate, so it asks for no room. */
+export function storedCallLineBytes(event: { readonly model: Known<string>; readonly tokens: CallInput['tokens']; readonly startedAt: Known<number>; readonly endedAt: Known<number>; readonly firstOutputAt: number | null; readonly outcome: CallInput['outcome']; readonly prompt: unknown; readonly response: unknown; readonly reasoningChars: number | null }): number {
+  return callLine(event);
 }
 
 /**
@@ -157,7 +179,7 @@ export function limitRecord(calls: readonly CallInput[], tools: readonly ToolInp
   const keys = new Set(newestCalls.map(call => call.key));
   const owned = tools.filter(tool => tool.call === null || keys.has(tool.call));
   const newestTools = owned.length > MAX_TOOLS_PER_RECORD ? owned.slice(owned.length - MAX_TOOLS_PER_RECORD) : owned;
-  const kept = fitWindow(newestCalls.map(call => ({ key: call.key, bytes: callLineBytes(call), fresh: true })), newestTools.map(tool => ({ call: tool.call, bytes: toolLineBytes(tool), fresh: true })), RECORD_BYTE_BUDGET, Number.POSITIVE_INFINITY);
+  const kept = fitWindow(newestCalls.map(call => ({ key: call.key, fresh: true, cost: () => ({ facts: callLineBytes(call), text: 0 }) })), newestTools.map(tool => ({ call: tool.call, fresh: true, cost: () => ({ facts: toolLineBytes(tool), text: 0 }) })), { facts: RECORD_BYTE_BUDGET, text: Number.POSITIVE_INFINITY, store: Number.POSITIVE_INFINITY, events: Number.POSITIVE_INFINITY });
   const outCalls = newestCalls.filter((_, index) => kept.calls[index] === true);
   const outTools = newestTools.filter((_, index) => kept.tools[index] === true);
   return { calls: outCalls, tools: outTools, truncatedCalls: calls.length - outCalls.length, truncatedTools: tools.length - outTools.length };
