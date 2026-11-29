@@ -331,13 +331,19 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
 
       const removedTexts = new Set<TextRecord>();
       /**
-       * A call that came again. A call is provisional while its end or its outcome is a gap: it was read while it ran. A copy that has the end known replaces a provisional call, in its place and with its number: each field that
-       * the copy knows is taken from the copy, and each field that it does not know stays. A copy with no end only fills the gaps of a provisional call, and what differs is left as it was. A call that is complete is read by
-       * this rule: a known field stays, a gap that the copy knows is filled, and two known values that differ are a conflict that writes nothing of the call. A call with nothing to add is a duplicate.
+       * A call that came again. A call is provisional while its end is a gap, or its outcome is the gap `not_finished` or `not_reported`: it was read while it ran. A copy that is newer replaces a provisional call, in its place and with
+       * its number: each field that the copy knows is taken from the copy, and each field that it does not know stays. Any other copy is read by this rule: a known field stays, a gap that the copy knows is filled, and two known values
+       * that differ are a conflict that writes nothing of the call. A call with nothing to add is a duplicate.
        */
       const again = (stored: CallEvent, call: RecordInput['calls'][number]): 'same' | 'updated' | 'conflicting' => {
-        const provisional = !isKnown(stored.endedAt) || !isKnown(stored.outcome);
-        const replace = provisional && isKnown(call.endedAt);
+        // A call is running when its end is a gap, or when its outcome is a gap that says it is not over: `not_finished` or `not_reported`. A gap that is permanent (`not_in_feed`, or an outcome that was not understood) is not.
+        const provisional = !isKnown(stored.endedAt) || (!isKnown(stored.outcome) && (stored.outcome.gap === 'not_finished' || stored.outcome.gap === 'not_reported'));
+        // A copy is newer when its end is the same or later, or it has more output tokens, or a longer text. Only a newer copy replaces a running call, so an older copy that comes late changes nothing.
+        const longer = (field: Known<string>, mark: Known<TextMark>): boolean => isKnown(field) && (!isKnown(mark) || field.value.length > mark.value.bytes);
+        const newer = (isKnown(call.endedAt) && (!isKnown(stored.endedAt) || call.endedAt.value >= stored.endedAt.value))
+          || (isKnown(call.tokens.output) && (!isKnown(stored.tokens.output) || call.tokens.output.value > stored.tokens.output.value))
+          || longer(call.prompt, stored.prompt) || longer(call.response, stored.response);
+        const replace = provisional && newer;
         let filled = false, conflict = false, differs = false;
         const pick = <T>(old: Known<T>, incoming: Known<T>): Known<T> => {
           if (!isKnown(incoming)) return old;
@@ -379,8 +385,8 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
           return prepared.mark;
         };
         const prompt = text(stored.prompt, call.prompt, 'prompt'), response = text(stored.response, call.response, 'reply');
-        // A complete call is vetoed whole by a field that differs. A provisional call is not: what can be filled is filled, and what differs is left.
-        if (differs && (!provisional || !filled)) return 'conflicting';
+        // A copy that is not a replacement is vetoed whole by a field that differs.
+        if (differs) return 'conflicting';
         if (!filled) return 'same';
         const at = isKnown(endedAt) ? clampTime(endedAt.value) : isKnown(startedAt) ? clampTime(startedAt.value) : stored.at;
         const next: CallEvent = { ...stored, at, model, tokens, startedAt, endedAt, firstOutputAt, outcome, prompt, response, reasoningChars, redactions: counts };

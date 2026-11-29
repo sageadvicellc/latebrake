@@ -30,24 +30,85 @@ test('a call whose outcome is a gap is replaced by a copy that has the end known
   assert.equal(value(store.person.rawLines('t-session-1')).text.length, 4 - 2 + 2, 'the replaced reply is gone from the text file, and the prompt is not written twice');
 });
 
-test('a copy that has fewer known fields does not take them from a provisional call, and a provisional call is not replaced by a copy with no end', () => {
+test('a copy that is older does not replace a call that is still running: a copy with fewer tokens and no end is a plain gap fill, and what differs is conflicting', () => {
   const { store } = made();
   recorded(store, { calls: [call('c1', { outcome: gap('not_reported') })] });
-  const thin = call('c1', { endedAt: gap('not_finished'), outcome: gap('not_reported'), model: gap('not_in_feed'), tokens: { ...call('x').tokens, output: known(99) } });
+  const thin = call('c1', { endedAt: gap('not_finished'), outcome: gap('not_reported'), model: gap('not_in_feed'), tokens: { ...call('x').tokens, output: known(5) } });
   assert.deepEqual(store.feed.record(input({ calls: [thin] })), wrote({ trace: 't-session-1', conflicting: 1 }));
   const view = value(store.person.readTrace('t-session-1'));
   assert.deepEqual(view.calls[0]?.tokens.output, known(20));
   assert.deepEqual(view.calls[0]?.model, known('test-model'));
 });
 
-test('a provisional call that comes again with no end and a gap that it fills is filled, and what differs is not a veto', () => {
+test('a call that is running and comes again with no end, no difference, and a gap that it knows, is filled in place', () => {
   const { store } = made();
   recorded(store, { calls: [call('c1', { endedAt: gap('not_finished'), outcome: gap('not_reported'), model: gap('not_in_feed') })] });
-  const next = call('c1', { endedAt: gap('not_finished'), outcome: gap('not_reported'), tokens: { ...call('x').tokens, output: known(77) } });
+  const next = call('c1', { endedAt: gap('not_finished'), outcome: gap('not_reported') });
   assert.deepEqual(store.feed.record(input({ calls: [next] })), wrote({ trace: 't-session-1', updated: 1 }));
+  assert.deepEqual(value(store.person.readTrace('t-session-1')).calls[0]?.model, known('test-model'));
+});
+
+test('a newer partial copy (more output tokens, no end) replaces a partial call, and an older partial copy that comes after it changes nothing', () => {
+  const { store } = made();
+  const running = (output: number, text: string) => call('c1', { endedAt: gap('not_finished'), outcome: gap('not_finished'), response: known(text), tokens: { ...call('x').tokens, output: known(output) } });
+  recorded(store, { calls: [running(10, 'a short')] });
+  assert.deepEqual(store.feed.record(input({ calls: [running(30, 'a short reply that grew')] })), wrote({ trace: 't-session-1', updated: 1 }));
+  assert.deepEqual(store.feed.record(input({ calls: [running(10, 'a short')] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  assert.deepEqual(store.feed.record(input({ calls: [running(20, 'a short reply')] })), wrote({ trace: 't-session-1', conflicting: 1 }));
   const view = value(store.person.readTrace('t-session-1'));
-  assert.deepEqual(view.calls[0]?.model, known('test-model'));
-  assert.deepEqual(view.calls[0]?.tokens.output, known(20), 'a known count of the stored call stays when the copy has no end');
+  assert.deepEqual(view.calls[0]?.tokens.output, known(30));
+  assert.deepEqual(value(store.person.readText('t-session-1', { call: 1 })).texts.map(item => item.text), ['hello', 'a short reply that grew']);
+});
+
+test('a copy whose end is before the stored end does not replace a running call, and a copy whose end is the same or later does', () => {
+  const { store } = made();
+  recorded(store, { calls: [call('c1', { outcome: gap('not_reported'), endedAt: known(START + 5000), tokens: { ...call('x').tokens, output: known(20) } })] });
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { endedAt: known(START + 4000), tokens: { ...call('x').tokens, output: known(20) } })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { endedAt: known(START + 5000), tokens: { ...call('x').tokens, output: known(20) } })] })), wrote({ trace: 't-session-1', updated: 1 }));
+  assert.deepEqual(value(store.person.readTrace('t-session-1')).calls[0]?.outcome, known('completed'));
+});
+
+test('a gap that is permanent is not a running call: a call with no outcome in its feed, or an outcome that was not understood, is never replaced', () => {
+  for (const reason of ['not_in_feed', 'malformed'] as const) {
+    const { store, time } = made();
+    recorded(store, { calls: [call('c1', { outcome: gap(reason), response: known('first content') })] });
+    time.advance(DAY);
+    assert.deepEqual(store.feed.record(input({ calls: [call('c1', { outcome: gap(reason), response: known('other content, recorded the second time') })] })), wrote({ trace: 't-session-1', conflicting: 1 }), reason);
+    assert.deepEqual(value(store.person.readText('t-session-1', { call: 1 })).texts.map(item => item.text), ['hello', 'first content']);
+    assert.equal(value(store.person.readTrace('t-session-1')).writtenAt, START, reason);
+  }
+});
+
+test('a call whose end is a gap is running, also when its outcome is known, and the copy that has the end replaces it', () => {
+  const { store } = made();
+  recorded(store, { calls: [call('c1', { endedAt: gap('not_finished'), outcome: known('completed'), response: known('early') })] });
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { response: known('the whole reply'), outcome: known('failed') })] })), wrote({ trace: 't-session-1', updated: 1 }));
+  const view = value(store.person.readTrace('t-session-1'));
+  assert.deepEqual(view.calls[0]?.outcome, known('failed'));
+  assert.deepEqual(value(store.person.readText('t-session-1', { call: 1 })).texts.map(item => item.text), ['hello', 'the whole reply']);
+});
+
+test('a loop of two different copies of a complete call cannot keep the trace alive: nothing is written, so the age does not restart', () => {
+  const { store, time } = made();
+  recorded(store);
+  for (let day = 1; day <= 29; day += 4) {
+    time.set(START + day * DAY);
+    assert.deepEqual(store.feed.record(input({ calls: [call('c1', { response: known(`copy ${day % 2}`) })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  }
+  time.set(START + 31 * DAY);
+  assert.deepEqual(store.expire(), { removed: 1 });
+});
+
+test('a replacement takes the optional fields of the copy, the first output time and the reasoning length, and its text bytes are the bytes of what is left', () => {
+  const { store } = made();
+  recorded(store, { calls: [call('c1', { outcome: gap('not_reported'), firstOutputAt: START + 1100, reasoningChars: 5, response: known('a long reply that will be replaced by a short one') })] });
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { firstOutputAt: START + 1200, reasoningChars: 9, response: known('short') })] })), wrote({ trace: 't-session-1', updated: 1 }));
+  const raw = value(store.person.rawLines('t-session-1'));
+  const event = JSON.parse(raw.facts[1] as string) as Record<string, unknown>;
+  assert.equal(event['firstOutputAt'], START + 1200);
+  assert.equal(event['reasoningChars'], 9);
+  const bytes = raw.text.reduce((sum, line) => sum + Buffer.byteLength(line, 'utf8') + 1, 0);
+  assert.equal(value(store.person.status()).textBytes, bytes);
 });
 
 test('a complete call that differs stays conflicting, and nothing is written', () => {
