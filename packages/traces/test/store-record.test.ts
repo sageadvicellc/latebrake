@@ -395,3 +395,84 @@ test('a write that is refused changes nothing, also when the store is full of tr
   assert.equal(store.feed.record(input({ session: 'small' })).ok, true);
   assert.equal(store.person.readTrace(old).ok, false, 'a write that is made runs retention');
 });
+
+const partial = (key: string) => call(key, {
+  model: gap('not_in_feed'), startedAt: gap('not_in_feed'), endedAt: gap('not_finished'), outcome: gap('not_reported'), prompt: gap('not_in_feed'), response: gap('not_in_feed'),
+  tokens: { input: gap('not_in_feed'), output: gap('not_in_feed'), cacheRead: gap('not_in_feed'), cacheWrite: gap('not_in_feed'), reasoning: gap('not_in_feed') },
+});
+
+test('a call that comes again with more known fields replaces the stored call in its place, and the answer counts it as updated', () => {
+  const { store, time } = made();
+  recorded(store, { calls: [partial('c1'), call('c2')] });
+  time.advance(DAY);
+  const done = store.feed.record(input({ calls: [call('c1', { prompt: known('the prompt'), response: known('the reply') }), call('c2')] }));
+  assert.deepEqual(done, wrote({ trace: 't-session-1', updated: 1, duplicates: 1 }));
+  const { facts, text } = lines(store, 't-session-1');
+  assert.deepEqual(facts.slice(1).map(event => event['seq']), [1, 2], 'the order is kept');
+  assert.deepEqual(facts[1]?.['model'], { known: true, value: 'test-model' });
+  assert.deepEqual(facts[1]?.['outcome'], { known: true, value: 'completed' });
+  assert.deepEqual(facts[1]?.['endedAt'], { known: true, value: START + 3000 });
+  assert.equal(facts[1]?.['at'], START + 3000, 'the time of the event follows the end that is now known');
+  assert.deepEqual((facts[1]?.['tokens'] as Record<string, unknown>)['output'], { known: true, value: 20 });
+  assert.deepEqual(text.filter(line => line['event'] === 1).map(line => [line['role'], line['text']]), [['prompt', 'the prompt'], ['reply', 'the reply']]);
+  const view = store.person.readTrace('t-session-1');
+  assert.ok(view.ok);
+  assert.equal(view.value.writtenAt, START + DAY, 'an update is a write');
+});
+
+test('an update changes the bytes of the trace, and a cap that it would pass refuses it whole', () => {
+  const { store } = made({ caps: { textBytes: 80 } });
+  recorded(store, { calls: [partial('c1')] });
+  const before = lines(store, 't-session-1').facts;
+  const refused = store.feed.record(input({ calls: [call('c1', { prompt: known('x'.repeat(100)) })] }));
+  assert.deepEqual(refused, { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'text_bytes' });
+  assert.deepEqual(lines(store, 't-session-1').facts, before);
+});
+
+test('a call that comes again with other known content is conflicting, it is not written, and it is not a duplicate', () => {
+  const { store } = made();
+  recorded(store);
+  const other = call('c1', { tokens: { ...call('x').tokens, output: known(99) } });
+  assert.deepEqual(store.feed.record(input({ calls: [other] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { prompt: known('another prompt') })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { model: known('another-model') })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  const view = store.person.readTrace('t-session-1');
+  assert.ok(view.ok);
+  assert.deepEqual(view.value.calls[0]?.tokens.output, known(20));
+});
+
+test('a call with one more known field and one other known field is conflicting, and nothing of it is written', () => {
+  const { store } = made();
+  recorded(store, { calls: [call('c1', { outcome: gap('not_reported') })] });
+  const both = call('c1', { outcome: known('failed'), tokens: { ...call('x').tokens, input: known(11) } });
+  assert.deepEqual(store.feed.record(input({ calls: [both] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  const view = store.person.readTrace('t-session-1');
+  assert.ok(view.ok);
+  assert.deepEqual(view.value.calls[0]?.outcome, gap('not_reported'));
+});
+
+test('a call that comes again with fewer known fields changes nothing and is a duplicate', () => {
+  const { store } = made();
+  recorded(store);
+  assert.deepEqual(store.feed.record(input({ calls: [partial('c1')] })), wrote({ trace: 't-session-1', duplicates: 1 }));
+  const view = store.person.readTrace('t-session-1');
+  assert.ok(view.ok);
+  assert.deepEqual(view.value.calls[0]?.model, known('test-model'));
+});
+
+test('the same key twice in one record is conflicting for the second, whatever it holds, and the first is written', () => {
+  const { store } = made();
+  const done = store.feed.record(input({ calls: [call('c1'), call('c1'), call('c2'), call('c1', { prompt: known('other') })] }));
+  assert.deepEqual(done, wrote({ trace: 't-session-1', written: 2, conflicting: 2 }));
+  const again = store.feed.record(input({ calls: [call('c1'), call('c1')] }));
+  assert.deepEqual(again, wrote({ trace: 't-session-1', duplicates: 1, conflicting: 1 }));
+});
+
+test('an upgrade of a call that the trace takes over text capture for follows the setting now: with text off the text stays a gap', () => {
+  const { store } = made({ captureText: false });
+  recorded(store, { calls: [partial('c1')] });
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1')] })), wrote({ trace: 't-session-1', updated: 1 }));
+  const { facts, text } = lines(store, 't-session-1');
+  assert.deepEqual(facts[1]?.['prompt'], { known: false, gap: 'text_off' });
+  assert.deepEqual(text, []);
+});

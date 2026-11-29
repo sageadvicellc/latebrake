@@ -271,32 +271,106 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       const buried = tombstones.get(id);
       const seen = (write: string): number | undefined => draft.writes.get(write) ?? writes.get(write);
 
-      /** Makes the mark of one text and, when it is kept, its record. The text is redacted whole, then cut. */
-      const textMark = (field: Known<string>, event: number, at: number, role: TextRole): { mark: Known<TextMark>; counts: RedactionCounts } => {
+      interface PreparedText { readonly mark: Known<TextMark>; readonly counts: RedactionCounts; readonly record?: { readonly text: string; readonly cut: boolean; readonly redactions: number } }
+      /** Makes the mark of one text and the record that would hold it, and writes nothing. The text is redacted whole, then cut. */
+      const prepareText = (field: Known<string>): PreparedText => {
         if (draft.textDeleted) return { mark: isKnown(field) ? gap('text_deleted') : field, counts: NO_REDACTIONS };
         if (!settings.captureText) return { mark: gap('text_off'), counts: NO_REDACTIONS };
         if (!isKnown(field)) return { mark: field, counts: NO_REDACTIONS };
         const redacted = redactor(field.value.length > RAW_TEXT_LIMIT ? field.value.slice(0, RAW_TEXT_LIMIT) : field.value, { homes });
         const cut = cutText(redacted.text);
         const size = Buffer.byteLength(cut.text, 'utf8');
-        if (size > 0) {
-          const record: TextRecord = { seq: textSeq, at, event, role, text: cut.text, cut: cut.cut, redactions: redacted.total };
-          textSeq += 1;
-          texts.push(record);
-          textBytes += lineBytes(textLine(record));
-        }
-        return { mark: known(Object.freeze({ bytes: size, cut: cut.cut })), counts: redacted.counts };
+        const mark = known(Object.freeze({ bytes: size, cut: cut.cut }));
+        return size > 0 ? { mark, counts: redacted.counts, record: { text: cut.text, cut: cut.cut, redactions: redacted.total } } : { mark, counts: redacted.counts };
+      };
+      /** Writes the record of a prepared text, for an event. */
+      const emitText = (prepared: PreparedText, event: number, at: number, role: TextRole): void => {
+        if (prepared.record === undefined) return;
+        const record: TextRecord = { seq: textSeq, at, event, role, ...prepared.record };
+        textSeq += 1;
+        texts.push(record);
+        textBytes += lineBytes(textLine(record));
+      };
+      const textMark = (field: Known<string>, event: number, at: number, role: TextRole): { mark: Known<TextMark>; counts: RedactionCounts } => {
+        const prepared = prepareText(field);
+        emitText(prepared, event, at, role);
+        return prepared;
       };
       const push = (event: StoredEvent): void => { events.push(Object.freeze(event)); eventBytes += lineBytes(eventLine(event)); };
+      const replacements = new Map<number, CallEvent>();
+      let updated = 0, conflicting = 0, textIndex: Map<number, TextRecord[]> | undefined;
+      const textsOf = (event: number): TextRecord[] => {
+        if (textIndex === undefined) {
+          textIndex = new Map();
+          for (const record of draft.texts) { const list = textIndex.get(record.event); if (list === undefined) textIndex.set(record.event, [record]); else list.push(record); }
+        }
+        return textIndex.get(event) ?? [];
+      };
+
+      /**
+       * A call that came again. Each field is read by this rule: a known field of the stored call stays, a gap of the stored call that the new copy knows is filled, and two known values that differ are a conflict. A conflict
+       * writes nothing of the call. A call with a field filled is written in its place, with its number. A call with nothing to add is a duplicate.
+       */
+      const again = (stored: CallEvent, call: RecordInput['calls'][number]): 'same' | 'updated' | 'conflicting' => {
+        let filled = false, conflict = false;
+        const pick = <T>(old: Known<T>, incoming: Known<T>): Known<T> => {
+          if (!isKnown(incoming)) return old;
+          if (!isKnown(old)) { filled = true; return incoming; }
+          if (old.value !== incoming.value) conflict = true;
+          return old;
+        };
+        const model = pick(stored.model, isKnown(call.model) ? modelName(call.model.value) : call.model);
+        const tokens = {
+          input: pick(stored.tokens.input, call.tokens.input), output: pick(stored.tokens.output, call.tokens.output), cacheRead: pick(stored.tokens.cacheRead, call.tokens.cacheRead),
+          cacheWrite: pick(stored.tokens.cacheWrite, call.tokens.cacheWrite), reasoning: pick(stored.tokens.reasoning, call.tokens.reasoning),
+        };
+        const startedAt = pick(stored.startedAt, call.startedAt), endedAt = pick(stored.endedAt, call.endedAt), outcome = pick(stored.outcome, call.outcome);
+        const optional = (old: number | null, incoming: number | null): number | null => {
+          if (incoming === null) return old;
+          if (old === null) { filled = true; return incoming; }
+          if (old !== incoming) conflict = true;
+          return old;
+        };
+        const firstOutputAt = optional(stored.firstOutputAt, call.firstOutputAt), reasoningChars = optional(stored.reasoningChars, call.reasoningChars);
+        let counts = stored.redactions;
+        const fresh: { role: TextRole; prepared: PreparedText }[] = [];
+        const text = (old: Known<TextMark>, field: Known<string>, role: TextRole): Known<TextMark> => {
+          const prepared = prepareText(field);
+          if (!isKnown(prepared.mark)) return old;
+          if (!isKnown(old)) { filled = true; counts = addCounts(counts, prepared.counts); fresh.push({ role, prepared }); return prepared.mark; }
+          const kept = textsOf(stored.seq).find(record => record.role === role);
+          const same = prepared.record === undefined ? old.value.bytes === 0 : kept !== undefined && kept.text === prepared.record.text && kept.cut === prepared.record.cut;
+          if (!same) conflict = true;
+          return old;
+        };
+        const prompt = text(stored.prompt, call.prompt, 'prompt'), response = text(stored.response, call.response, 'reply');
+        if (conflict) return 'conflicting';
+        if (!filled) return 'same';
+        const at = isKnown(endedAt) ? clampTime(endedAt.value) : isKnown(startedAt) ? clampTime(startedAt.value) : stored.at;
+        const next: CallEvent = { ...stored, at, model, tokens, startedAt, endedAt, firstOutputAt, outcome, prompt, response, reasoningChars, redactions: counts };
+        eventBytes += lineBytes(eventLine(next)) - lineBytes(eventLine(stored));
+        replacements.set(stored.seq, Object.freeze(next));
+        for (const item of fresh) emitText(item.prepared, stored.seq, at, item.role);
+        return 'updated';
+      };
 
       const where: { part: 'calls' | 'tools'; index: number } = { part: 'calls', index: 0 };
+      const touched = new Set<string>();
       try {
       for (const [index, call] of input.calls.entries()) {
         where.index = index;
         const write = hash(`call:${call.key}`);
         if (buried?.has(write) === true) { skippedDeleted += 1; continue; }
-        const found = seen(write);
-        if (found !== undefined) { duplicates += 1; continue; }
+        if (touched.has(write)) { conflicting += 1; continue; }
+        touched.add(write);
+        const found = draft.writes.get(write);
+        if (found !== undefined) {
+          const stored = draft.events[found - 1];
+          if (stored?.kind !== 'call') { conflicting += 1; continue; }
+          const verdict = again(stored, call);
+          if (verdict === 'same') duplicates += 1; else if (verdict === 'updated') updated += 1; else conflicting += 1;
+          continue;
+        }
         const at = clampTime(isKnown(call.endedAt) ? call.endedAt.value : isKnown(call.startedAt) ? call.startedAt.value : at0);
         const number = seq;
         seq += 1;
@@ -346,9 +420,9 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
         // The pass of redaction or a check of the writer failed on this item. Nothing was written, since the store changes only below.
         return { ok: false, code: 'GAUGE_TRACE_INVALID', reason: where.part, index: where.index };
       }
-      const counts = { updated: 0, conflicting: 0, skippedDeleted, off: false };
+      const counts = { updated, conflicting, skippedDeleted, off: false };
       if (events.length === 0 && existing === undefined && skippedDeleted > 0) return { ok: true, value: { trace: id, written: 0, duplicates, ...counts } };
-      if (events.length === 0 && existing !== undefined && feeds.length === existing.feeds.length) return { ok: true, value: { trace: id, written: 0, duplicates, ...counts } };
+      if (events.length === 0 && replacements.size === 0 && existing !== undefined && feeds.length === existing.feeds.length) return { ok: true, value: { trace: id, written: 0, duplicates, ...counts } };
 
       const projected: TraceState = { ...draft, feeds, eventBytes: draft.eventBytes + eventBytes, textBytes: draft.textBytes + textBytes };
       const room = overCap(projected, draft.events.length + events.length, factBytesOf(projected), projected.textBytes, existing);
@@ -358,7 +432,8 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       if (room.reclaim) expire(id);
       const before = existing === undefined ? 0 : bytesOf(draft);
       draft.feeds = feeds;
-      if (events.length > 0) draft.writtenAt = at0;
+      if (events.length > 0 || replacements.size > 0) draft.writtenAt = at0;
+      for (const [number, event] of replacements) draft.events[number - 1] = event;
       draft.events.push(...events);
       draft.texts.push(...texts);
       for (const [write, number] of writes) draft.writes.set(write, number);
