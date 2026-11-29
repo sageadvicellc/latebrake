@@ -44,20 +44,33 @@ const MIN_HOME_LENGTH = 5;
 /** The characters that end a name in a path, and a trailing dot cannot end it, so a full stop after a path is not eaten. */
 const NAME_END = '\\s/\\\\"\'`<>|:*?,;()\\[\\]{}';
 const NAME = `[^${NAME_END}]*[^${NAME_END}.]`;
-const PREFIXED = /\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}\b|gh[pousr]_[A-Za-z0-9]{20,}|(?:sk|pk|rk)-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{7,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g;
+/** One word of a folder name, and a name of up to three words that a separator follows (`Jane Doe/`), which is read before the one-word name so that a space does not end a name early. */
+const WORD = `[^${NAME_END}]+`;
+const SPACED_NAME = `(?:${WORD}(?: ${WORD}){1,2}(?=[/\\\\])|${NAME})`;
+const PREFIXED = /\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}\b|gh[pousr]_[A-Za-z0-9]{20,}|(?:sk|pk|rk)-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{7,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|[nN][pP][mM]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{16,})/g;
+const SLACK_HOOK = /(?:https?:\/\/)?hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+/g;
+const BEARER = /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi;
+const URL_CREDENTIAL = /(?<=:\/\/)[^\s/@:]+:[^\s/@]+@/g;
+const KEY_VALUE = /(?<![A-Za-z])((?:password|passwd|secret|token|api[_-]?key|apikey|authorization|access[_-]?key)["']?\s*[:=]\s*["']?)(?!\[redacted\])([^\s"',;&}\]]+)/gi;
+const SSN = /(?<![\d-])\d{3}-\d{2}-\d{4}(?![\d-])/g;
+const AWS_SECRET = /(?<![A-Za-z0-9/+=])(?=[A-Za-z0-9/+=]{0,39}\/)(?=[A-Za-z0-9/+=]{0,39}\+)[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])/g;
 const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
-const WINDOWS_HOME = new RegExp(`(?<!\\w)[A-Za-z]:(?:\\\\{1,2}|/)Users(?:\\\\{1,2}|/)${NAME}`, 'g');
-const UNIX_HOME = new RegExp(`(?<![\\w.~-])/(?:Users|home)/(?!Shared(?!\\w))${NAME}`, 'g');
+const WINDOWS_HOME = new RegExp(`(?<!\\w)[A-Za-z]:(?:\\\\{1,2}|/)Users(?:\\\\{1,2}|/)${SPACED_NAME}`, 'g');
+const WSL_HOME = new RegExp(`(?<![\\w.~-])/mnt/[a-z]/Users/${SPACED_NAME}`, 'g');
+const UNIX_HOME = new RegExp(`(?<![\\w.~-])/(?:Users|home)/(?!Shared(?!\\w))${SPACED_NAME}`, 'g');
+const ROOT_HOME = /(?<![\w.~-])\/root(?=\/)/g;
+const ENCODED_HOME = /(?<![\w.~-])%2[Ff](?:Users|home)%2[Ff][^%\s&"'<>]+/g;
+const ESCAPED_HOME = new RegExp(`(?<![\\w.~-])\\\\/(?:Users|home)\\\\/[^${NAME_END}]+`, 'g');
 const PHONE = /(?<![\w.+-])(?:(?:\+\d{1,3}[ .-]?)?(?:\(\d{2,4}\)[ .-]?\d{3,4}[ .-]\d{3,4}|\d{2,4}[ .-]\d{3,4}[ .-]\d{3,4})(?![\w-]|\.\d)|\+\d{8,15}(?![\w-]))/g;
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Replaces every match of a pattern with the marker and gives the new text and the number of matches. */
-function swap(text: string, pattern: RegExp, marker: string): { text: string; count: number } {
+function swap(text: string, pattern: RegExp, marker: string | ((...groups: string[]) => string)): { text: string; count: number } {
   let count = 0;
-  const out = text.replace(pattern, () => {
+  const out = text.replace(pattern, (...groups: string[]) => {
     count += 1;
-    return marker;
+    return typeof marker === 'string' ? marker : marker(...groups);
   });
   return { text: out, count };
 }
@@ -98,14 +111,16 @@ function cutRuns(text: string): { text: string; count: number } {
   while (at < length) {
     if (!isRunChar(text.charCodeAt(at))) { at += 1; continue; }
     const start = at;
-    let lower = false, upper = false, digit = false;
+    let lower = false, upper = false, digit = false, notHex = false, letters = 0;
     while (at < length) {
       const code = text.charCodeAt(at);
       if (!isRunChar(code)) break;
-      if (code >= 97 && code <= 122) lower = true; else if (code >= 65 && code <= 90) upper = true; else if (code >= 48 && code <= 57) digit = true;
+      if (code >= 97 && code <= 122) { lower = true; letters += 1; if (code > 102) notHex = true; } else if (code >= 65 && code <= 90) { upper = true; notHex = true; letters += 1; } else if (code >= 48 && code <= 57) { digit = true; letters += 1; } else notHex = true;
       at += 1;
     }
-    if (at - start >= 32 && lower && upper && digit) {
+    const size = at - start;
+    // A run of 32 or more with a lower-case letter, an upper-case letter, and a digit; a run of 32 or more of lower-case hex digits; or a run of 64 or more that is mostly letters and digits, whatever its case.
+    if ((size >= 32 && lower && upper && digit) || (size >= 32 && !notHex) || (size >= 64 && letters * 2 >= size)) {
       parts.push(text.slice(from, start), MARKER);
       from = at;
       count += 1;
@@ -138,11 +153,22 @@ function pieces(text: string): string[] {
 export function redact(text: string, options: RedactOptions = {}): Redacted {
   let token = 0, email = 0, homePath = 0, phone = 0;
   const each = (input: string, work: (piece: string) => string): string => pieces(input).map(work).join('');
-  const swapIn = (piece: string, pattern: RegExp, marker: string): { text: string; count: number } => swap(piece, pattern, marker);
+  const swapIn = (piece: string, pattern: RegExp, marker: string | ((...groups: string[]) => string)): { text: string; count: number } => swap(piece, pattern, marker);
   const keys = cutKeys(text);
   token += keys.count;
   // The tokens with a known prefix first, so that a signed web token is one token, and then the long runs, found in the whole text so that a run is one run.
-  const prefixed = each(keys.text, piece => { const done = swapIn(piece, PREFIXED, MARKER); token += done.count; return done.text; });
+  const prefixed = each(keys.text, piece => {
+    let current = piece;
+    const mark = (pattern: RegExp, marker: string | ((...groups: string[]) => string)): void => { const done = swapIn(current, pattern, marker); current = done.text; token += done.count; };
+    mark(SLACK_HOOK, MARKER);
+    mark(BEARER, MARKER);
+    mark(URL_CREDENTIAL, `${MARKER}@`);
+    mark(KEY_VALUE, (_all, key) => `${key}${MARKER}`);
+    mark(PREFIXED, MARKER);
+    mark(SSN, MARKER);
+    mark(AWS_SECRET, MARKER);
+    return current;
+  });
   const runs = cutRuns(prefixed);
   token += runs.count;
   const homes = (options.homes ?? []).filter((home): home is string => typeof home === 'string' && home.length >= MIN_HOME_LENGTH);
@@ -155,8 +181,12 @@ export function redact(text: string, options: RedactOptions = {}): Redacted {
     };
     email += step(EMAIL, MARKER);
     for (const home of homes) homePath += step(new RegExp(`(?<![\\w.~-])${escapeRegExp(home)}(?=$|[\\s/\\\\"'\`<>|,;:)\\]}])`, 'g'), HOME);
+    homePath += step(WSL_HOME, HOME);
     homePath += step(WINDOWS_HOME, HOME);
     homePath += step(UNIX_HOME, HOME);
+    homePath += step(ENCODED_HOME, HOME);
+    homePath += step(ESCAPED_HOME, HOME);
+    homePath += step(ROOT_HOME, HOME);
     phone += step(PHONE, MARKER);
     return current;
   });

@@ -59,7 +59,7 @@ test('a phone number becomes a marker, in the common written forms', () => {
 });
 
 test('a number that is not a phone number is left alone', () => {
-  for (const text of ['2026-11-29', '2026-11-29T12:00:00Z', '0.166.0', '192.168.100.200', '10.0.0.1', '1700000000000', '912450 and 40211', '1,234,567', 'v1.2.3-beta.4', '12:30:45', '555-0199', 'sha 0123456789abcdef0123456789abcdef01234567']) {
+  for (const text of ['2026-11-29', '2026-11-29T12:00:00Z', '0.166.0', '192.168.100.200', '10.0.0.1', '1700000000000', '912450 and 40211', '1,234,567', 'v1.2.3-beta.4', '12:30:45', '555-0199', 'sha 0123456789abcdef']) {
     assert.equal(run(text).text, text, text);
   }
 });
@@ -92,7 +92,7 @@ test('a private key block is cut whole, also when its end line is missing', () =
 });
 
 test('a long run that has one case or no digit is not a token', () => {
-  for (const text of ['a'.repeat(64), 'A1'.repeat(20), 'abcdefghijklmnopqrstuvwxyzabcdefghijkl', 'ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKL']) assert.equal(run(text).text, text, text);
+  for (const text of ['g'.repeat(40), 'A1'.repeat(20), 'abcdefghijklmnopqrstuvwxyzabcdefghijkl', 'ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKL']) assert.equal(run(text).text, text, text);
 });
 
 test('each kind is counted apart, and the total is their sum', () => {
@@ -165,5 +165,99 @@ test('a token that crosses the edge of a piece of the pass is still found whole'
     const spaced = `${'word '.repeat(209_714)}${' '.repeat(offset)}${token}`;
     assert.equal(redact(text).text.includes('qqqq'), false, `solid ${offset}`);
     assert.equal(redact(spaced).text.includes('qqqq'), false, `spaced ${offset}`);
+  }
+});
+
+// ---- More shapes. Each shape has a test that it is replaced and a guard that an ordinary value like it is not. Values are fake, and the secret shapes are built at run time.
+
+const hex = (length: number): string => 'a1b2c3d4e5f60718'.repeat(Math.ceil(length / 16)).slice(0, length);
+
+test('a lower-case hex run of 32 or more characters is replaced, and a short sha, a 12-digit id, and a date are not', () => {
+  assert.equal(run(`key ${hex(32)} end`).text, 'key [redacted] end');
+  assert.equal(run(`key ${hex(64)} end`).counts.token, 1);
+  for (const text of ['commit a1b2c3d fixed it', `sha ${hex(12)}`, 'order 123456789012 shipped', 'on 2026-11-29 at 12:00', `id ${hex(31)}`]) assert.equal(run(text).text, text, text);
+});
+
+test('a bearer token is replaced, and the word bearer alone is not', () => {
+  assert.equal(run(`Authorization: Bearer ${'ab12'.repeat(6)}`).text, 'Authorization: [redacted]');
+  assert.equal(run('bearer of bad news and the Bearer cap').text, 'bearer of bad news and the Bearer cap');
+  assert.equal(run('Bearer short').text, 'Bearer short');
+});
+
+test('a credential in a URL is removed whole, the user name too, and the host needs no dot', () => {
+  assert.equal(run('clone https://deploy-bot:hunter2pass@git.example.invalid/repo.git now').text, 'clone https://[redacted]@git.example.invalid/repo.git now');
+  assert.equal(run('postgres://admin:pa55w0rd@localhost:5432/db').text, 'postgres://[redacted]@localhost:5432/db');
+  assert.equal(run('db://user:secret@dbhost').counts.token, 1);
+  for (const text of ['https://example.invalid/path?x=1', 'see http://localhost:8080/a/b', 'time 10:30:15 at host']) assert.equal(run(text).text, text, text);
+});
+
+test('the value of a key that names a secret is replaced and the key is kept', () => {
+  const cases: [string, string][] = [
+    ['password=hunter2', 'password=[redacted]'], ['PASSWD: abc123xyz', 'PASSWD: [redacted]'], ['DB_SECRET="s3cr3t value"', 'DB_SECRET="[redacted] value"'], ['{"token": "abcdef123"}', '{"token": "[redacted]"}'],
+    ['api_key=XYZ', 'api_key=[redacted]'], ['apikey: XYZ', 'apikey: [redacted]'], ['api-key = XYZ', 'api-key = [redacted]'], ['access_key=XYZ', 'access_key=[redacted]'], ['authorization: abc', 'authorization: [redacted]'],
+  ];
+  for (const [text, expected] of cases) assert.equal(run(text).text, expected, text);
+  for (const text of ['tokens: 5', 'the token count was low', 'password rules are strict', 'secretary: Ann', 'passwords=none?']) assert.equal(run(text).text, text, text);
+  assert.equal(run('password=[redacted]').total, 0);
+});
+
+test('a private key block of any kind is cut, a PGP block too', () => {
+  for (const kind of ['EC PRIVATE KEY', 'OPENSSH PRIVATE KEY', 'ENCRYPTED PRIVATE KEY', 'PGP PRIVATE KEY BLOCK']) {
+    const block = `-----BEGIN ${kind}-----\nAAAA\nBBBB\n-----END ${kind}-----`;
+    assert.equal(run(`a ${block} z`).text, 'a [redacted] z', kind);
+  }
+  const lone = `-----BEGIN ${'PGP PRIVATE KEY BLOCK'}-----\nAAAA`;
+  assert.equal(run(lone).text, '[redacted]');
+  assert.equal(run('-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----').total, 0);
+  assert.equal(run('-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----').total, 0);
+});
+
+test('more token shapes: npm in any case, Google, GitLab, a Slack hook, an SSN, and an AWS-style secret', () => {
+  const samples: Record<string, string> = {
+    npm: `npm${'_'}${'a1B2c3D4e5'.repeat(3)}`, npmUpper: `NPM${'_'}${'A1B2C3D4E5'.repeat(3)}`, google: `AI${'za'}${'Sy'}${'a1B2c3D4e5-_'.repeat(3)}`, gitlab: `glp${'at-'}${'a1B2c3D4e5'.repeat(2)}`,
+    slack: `https://hooks.sl${'ack.com'}/services/T0000/B0000/${'x'.repeat(24)}`, ssn: '123-45-6789', aws: `${'wJalrXUtnFEMI/K7MDENG'}${'+bPxRfiCYEXAMPLEKEY'}`,
+  };
+  for (const [name, sample] of Object.entries(samples)) {
+    const result = run(`before ${sample} after`);
+    assert.equal(result.text, 'before [redacted] after', name);
+    assert.equal(result.counts.token, 1, name);
+  }
+  for (const text of ['npm install left-pad', 'part 1234-56-7890', 'path /usr/lib/x+y/zzzzzzzz', '2026-11-29', 'the AIza prefix', 'a note of 12-34-5678']) assert.equal(run(text).text, text, text);
+});
+
+test('a long run is a token with any case once it is long enough, and a long line of dashes is not', () => {
+  assert.equal(run(`x ${'g'.repeat(80)} y`).text, 'x [redacted] y');
+  assert.equal(run(`x ${'G'.repeat(80)} y`).counts.token, 1);
+  assert.equal(run(`x ${'g'.repeat(63)} y`).text, `x ${'g'.repeat(63)} y`);
+  assert.equal(run(`${'-'.repeat(120)}`).text, '-'.repeat(120));
+  assert.equal(run(`${'='.repeat(100)}`).total, 0);
+});
+
+test('more home folders: root, a Windows drive under WSL, an encoded path, a JSON-escaped path, and a name with a space', () => {
+  assert.equal(run('open /root/work/a.ts').text, 'open ~/work/a.ts');
+  assert.equal(run('open /mnt/c/Users/fixture-user/a.ts').text, 'open ~/a.ts');
+  assert.equal(run('https://x.invalid/?p=%2FUsers%2Ffixture-user%2Fa.ts').text, 'https://x.invalid/?p=~%2Fa.ts');
+  assert.equal(run('{"p":"\\/Users\\/fixture-user\\/a.ts"}').text, '{"p":"~\\/a.ts"}');
+  assert.equal(run('open /Users/Jane Doe/Documents/a.ts').text, 'open ~/Documents/a.ts');
+  assert.equal(run('open C:\\Users\\Jane Doe\\a.ts').text, 'open ~\\a.ts');
+  assert.equal(run('see /Users/jane and then /x').text, 'see ~ and then /x');
+  assert.equal(run('the /root cause and /rooted').text, 'the /root cause and /rooted');
+  assert.equal(run('/Users/Shared/data and /usr/local').total, 0);
+});
+
+test('the limits stay as they are: names, bare ten-digit numbers, UUIDs, IP addresses, and split secrets are not replaced', () => {
+  for (const text of ['call Jane Doe at 12 Main Street', '5550100199', '00000000-0000-4000-8000-0000000000a1', '192.168.100.200', `sk${'-'}ab cd`]) assert.equal(run(text).text, text, text);
+});
+
+test('the new shapes take time in proportion to the length of a hostile text', () => {
+  const size = 4 * 1024 * 1024;
+  const inputs = [
+    'password='.repeat(size / 9), 'token: "'.repeat(size / 8), '://a:'.repeat(size / 5), 'Bearer '.repeat(size / 7), '/Users/a b c d '.repeat(size / 15), 'C:\\Users\\a b '.repeat(size / 14), `/Users/${'a '.repeat(size / 2)}`,
+    '%2FUsers%2F'.repeat(size / 11), '\\/Users\\/'.repeat(size / 9), `${'a/'.repeat(size / 2)}+`, '1-'.repeat(size / 2), '-----BEGIN PGP PRIVATE KEY BLOCK-----\n'.repeat(size / 38), 'hooks.slack.com/services/'.repeat(size / 25),
+  ];
+  for (const input of inputs) {
+    const started = Date.now();
+    redact(input);
+    assert.ok(Date.now() - started < 8000, `${input.slice(0, 14)} took ${Date.now() - started} ms`);
   }
 });
