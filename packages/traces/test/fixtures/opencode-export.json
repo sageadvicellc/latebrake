@@ -1,0 +1,248 @@
+{
+  "info": {
+    "id": "ses_fixture0001",
+    "directory": "/Users/fixture-user/work/demo",
+    "path": {
+      "cwd": "/Users/fixture-user/work/demo",
+      "root": "/Users/fixture-user/work/demo"
+    },
+    "projectID": "proj-fixture-0001",
+    "slug": "fixture-slug-person",
+    "title": "Session for fixture.person@example.invalid",
+    "version": "1.19.5",
+    "permission": [
+      {
+        "permission": "*",
+        "action": "deny"
+      }
+    ],
+    "model": {
+      "id": "gpt-oss-20b",
+      "providerID": "local"
+    }
+  },
+  "messages": [
+    {
+      "info": {
+        "id": "msg_u1",
+        "sessionID": "ses_fixture0001",
+        "role": "user",
+        "time": {
+          "created": 1795176000000
+        },
+        "model": {
+          "providerID": "local",
+          "modelID": "gpt-oss-20b"
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_u1",
+          "type": "text",
+          "text": "Reply with the single word: ok"
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_a1",
+        "sessionID": "ses_fixture0001",
+        "role": "assistant",
+        "parentID": "msg_u1",
+        "modelID": "gpt-oss-20b",
+        "providerID": "local",
+        "time": {
+          "created": 1795176000100,
+          "completed": 1795176003100
+        },
+        "finish": "stop",
+        "cost": 0,
+        "path": {
+          "cwd": "/Users/fixture-user/work/demo",
+          "root": "/Users/fixture-user/work/demo"
+        },
+        "tokens": {
+          "total": 2101,
+          "input": 2064,
+          "output": 33,
+          "reasoning": 0,
+          "cache": {
+            "read": 4,
+            "write": 0
+          }
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_a0",
+          "type": "step-start"
+        },
+        {
+          "id": "prt_a1",
+          "type": "reasoning",
+          "text": "The user wants one word, so I answer ok.",
+          "time": {
+            "start": 1795176002500,
+            "end": 1795176002700
+          }
+        },
+        {
+          "id": "prt_a2",
+          "type": "text",
+          "text": "ok",
+          "time": {
+            "start": 1795176002700,
+            "end": 1795176002800
+          }
+        },
+        {
+          "id": "prt_a3",
+          "type": "step-finish",
+          "reason": "stop",
+          "tokens": {
+            "input": 2064,
+            "output": 33,
+            "reasoning": 0,
+            "cache": {
+              "read": 4,
+              "write": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_u2",
+        "sessionID": "ses_fixture0001",
+        "role": "user",
+        "time": {
+          "created": 1795176010000
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_u2",
+          "type": "text",
+          "text": "Run ls in /Users/other-user/proj and mail pasted.contact@example.invalid"
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_a2",
+        "sessionID": "ses_fixture0001",
+        "role": "assistant",
+        "parentID": "msg_u2",
+        "modelID": "gpt-oss-20b",
+        "providerID": "local",
+        "time": {
+          "created": 1795176010100,
+          "completed": 1795176012100
+        },
+        "finish": "tool-calls",
+        "tokens": {
+          "total": 2200,
+          "input": 2150,
+          "output": 50,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_b1",
+          "type": "text",
+          "text": "Running ls.",
+          "time": {
+            "start": 1795176010500,
+            "end": 1795176010600
+          }
+        },
+        {
+          "id": "prt_b2",
+          "type": "tool",
+          "tool": "bash",
+          "callID": "call_1",
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "ls /Users/other-user/proj"
+            },
+            "output": "a.txt\nb.txt"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_a3",
+        "sessionID": "ses_fixture0001",
+        "role": "assistant",
+        "parentID": "msg_u2",
+        "modelID": "gpt-oss-20b",
+        "providerID": "local",
+        "time": {
+          "created": 1795176012200
+        },
+        "error": {
+          "name": "APIError",
+          "data": {
+            "message": "Unauthorized for fixture.person@example.invalid",
+            "statusCode": 401
+          }
+        },
+        "tokens": {
+          "total": 0,
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      },
+      "parts": []
+    },
+    {
+      "info": {
+        "id": "msg_a4",
+        "sessionID": "ses_fixture0001",
+        "role": "assistant",
+        "parentID": "msg_u2",
+        "modelID": "gpt-oss-20b",
+        "providerID": "local",
+        "time": {
+          "created": 1795176013000,
+          "completed": 1795176014000
+        },
+        "finish": "stop",
+        "tokens": {
+          "total": 90,
+          "input": 60,
+          "output": 30,
+          "cache": {
+            "read": 0,
+            "write": 0
+          },
+          "reasoning": 12
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_d1",
+          "type": "text",
+          "text": "Done.",
+          "time": {
+            "start": 1795176013400,
+            "end": 1795176013900
+          }
+        }
+      ]
+    }
+  ]
+}
