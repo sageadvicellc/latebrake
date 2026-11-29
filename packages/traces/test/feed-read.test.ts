@@ -1,8 +1,10 @@
 // The readers that every importer uses: own properties only, lines read one at a time, and a gap with a reason for every figure that is missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LOST_LINE, checkLog, count, epochMs, isoMs, jsonLines, limitRecord, modelName, own, readOptions, timeFrom } from '../src/feed-read.js';
+import { LOST_LINE, RECORD_BYTE_BUDGET, callLineBytes, checkLog, count, epochMs, isoMs, jsonLines, limitRecord, toolLineBytes, modelName, own, readOptions, timeFrom } from '../src/feed-read.js';
 import { gap, known } from '../src/known.js';
+import { START, call, input, made, tool } from './store-support.js';
+import type { ToolInput } from '../src/feed.js';
 
 test('own reads a key that the record has, and never one that it inherits', () => {
   const record = JSON.parse('{"a":1,"__proto__":{"b":2}}') as Record<string, unknown>;
@@ -70,17 +72,20 @@ test('a line over the line cap is a lost line in its place in the list, and is c
 });
 
 test('the limit of a record keeps the newest calls and the newest tool calls, and counts what it left out', () => {
-  const calls = Array.from({ length: 10_002 }, (_, index) => ({ key: `c${index}` }));
-  const tools = [{ call: 'c0' }, { call: null }, { call: 'c5000' }, { call: 'c10001' }];
+  const calls = Array.from({ length: 10_002 }, (_, index) => call(`c${index}`, { prompt: gap('not_in_feed'), response: gap('not_in_feed') }));
+  const tools = [tool({ call: 'c0' }), tool({ call: null }), tool({ call: 'c5000' }), tool({ call: 'c10001' })];
   const kept = limitRecord(calls, tools);
-  assert.equal(kept.calls.length, 10_000);
-  assert.equal(kept.calls[0]?.key, 'c2');
-  assert.deepEqual(kept.tools, [{ call: null }, { call: 'c5000' }, { call: 'c10001' }]);
-  assert.deepEqual([kept.truncatedCalls, kept.truncatedTools], [2, 1]);
-  const many = limitRecord([{ key: 'c' }], Array.from({ length: 100_003 }, (_, index) => ({ call: index === 0 ? 'c' : null })));
-  assert.equal(many.tools.length, 100_000);
-  assert.equal(many.truncatedTools, 3);
-  assert.deepEqual(many.tools[0], { call: null });
+  // The newest calls that the count allows are 10,000, and the byte budget of a trace holds fewer of these.
+  assert.ok(kept.calls.length <= 10_000);
+  assert.equal(kept.calls.at(-1)?.key, 'c10001');
+  assert.equal(kept.truncatedCalls, calls.length - kept.calls.length);
+  assert.ok(kept.tools.every(item => item.call !== 'c0'));
+  assert.deepEqual(kept.tools.at(-1), tools[3]);
+  const few = limitRecord(calls.slice(0, 5), [tool({ call: 'c0' }), tool({ call: null }), tool({ call: 'zz' })]);
+  assert.deepEqual([few.calls.length, few.tools.length, few.truncatedCalls, few.truncatedTools], [5, 2, 0, 1]);
+  const many = limitRecord([call('c')], Array.from({ length: 100_003 }, (_, index) => tool({ call: index === 0 ? 'c' : null, input: null, output: null, name: null })));
+  assert.ok(many.tools.length <= 100_000);
+  assert.equal(many.truncatedTools, 100_003 - many.tools.length);
   assert.deepEqual(limitRecord([], []), { calls: [], tools: [], truncatedCalls: 0, truncatedTools: 0 });
 });
 
@@ -109,4 +114,54 @@ test('the lines past the most that an importer reads are counted, and each is a 
 test('a model name with a home folder inside it, after a word, is malformed', () => {
   for (const bad of ['x/Users/bob/y', 'local/home/bob/m.gguf', 'a\\Users\\bob\\m']) assert.deepEqual(modelName(bad), gap('malformed'), bad);
   assert.deepEqual(modelName('org/users-model'), known('org/users-model'));
+});
+
+const fits = (kept: ReturnType<typeof limitRecord>): number => kept.calls.reduce((sum, item) => sum + callLineBytes(item), 0) + kept.tools.reduce((sum, item) => sum + toolLineBytes(item), 0);
+
+test('a record of 100,001 tool calls is cut to the newest that fit a trace, counted, and written, and the store does not refuse it', () => {
+  const tools = Array.from({ length: 100_001 }, (_, index) => tool({ call: 'c1', name: null, input: null, output: null, at: START + index }));
+  const kept = limitRecord([call('c1')], tools);
+  assert.ok(kept.tools.length > 0 && kept.tools.length < 100_000);
+  assert.equal(kept.truncatedTools, 100_001 - kept.tools.length);
+  assert.equal(kept.truncatedCalls, 0);
+  assert.equal(kept.tools.at(-1), tools.at(-1));
+  assert.equal(kept.tools.includes(tools[0] as ToolInput), false);
+  assert.ok(fits(kept) <= RECORD_BYTE_BUDGET);
+  const { store } = made();
+  const done = store.feed.record(input({ calls: kept.calls, tools: kept.tools, truncatedCalls: kept.truncatedCalls, truncatedTools: kept.truncatedTools }));
+  assert.ok(done.ok, JSON.stringify(done));
+  assert.equal(done.ok && done.value.written, 1 + kept.tools.length);
+  const trace = store.person.listTraces({});
+  assert.ok(trace.ok && trace.value.traces.length === 1);
+});
+
+test('a log of 9,000 calls with tool calls is cut to its newest window, counted, and written, and the store does not refuse it', () => {
+  const calls = Array.from({ length: 9_000 }, (_, index) => call(`c${index}`, { startedAt: known(START + index), endedAt: known(START + index + 1) }));
+  const tools = calls.flatMap(item => [tool({ call: item.key, name: null, input: null, output: null }), tool({ call: item.key, name: null, input: null, output: null }), tool({ call: item.key, name: null, input: null, output: null })]);
+  const kept = limitRecord(calls, tools);
+  assert.ok(kept.calls.length > 1_000 && kept.calls.length < 9_000);
+  assert.equal(kept.calls.at(-1)?.key, 'c8999');
+  assert.equal(kept.truncatedCalls, 9_000 - kept.calls.length);
+  assert.equal(kept.tools.length, kept.calls.length * 3);
+  assert.equal(kept.truncatedTools, tools.length - kept.tools.length);
+  const first = kept.calls[0]?.key as string;
+  assert.ok(kept.tools.every(item => Number((item.call as string).slice(1)) >= Number(first.slice(1))));
+  assert.ok(fits(kept) <= RECORD_BYTE_BUDGET);
+  const { store } = made();
+  const done = store.feed.record(input({ calls: kept.calls, tools: kept.tools, truncatedCalls: kept.truncatedCalls, truncatedTools: kept.truncatedTools }));
+  assert.ok(done.ok, JSON.stringify(done));
+  assert.equal(done.ok && done.value.written, kept.calls.length + kept.tools.length);
+});
+
+test('a log that fits the budget is kept whole, and a log of tool calls with no call takes what the calls leave', () => {
+  const calls = Array.from({ length: 500 }, (_, index) => call(`c${index}`));
+  const tools = [...calls.map(item => tool({ call: item.key })), ...Array.from({ length: 50_000 }, () => tool({ call: null, name: null, input: null, output: null }))];
+  const kept = limitRecord(calls, tools);
+  assert.equal(kept.calls.length, 500);
+  assert.equal(kept.tools.filter(item => item.call !== null).length, 500);
+  assert.ok(kept.tools.length < tools.length);
+  assert.equal(kept.truncatedTools, tools.length - kept.tools.length);
+  assert.ok(fits(kept) <= RECORD_BYTE_BUDGET);
+  const small = limitRecord(calls.slice(0, 3), tools.slice(0, 3));
+  assert.deepEqual([small.calls.length, small.tools.length, small.truncatedCalls, small.truncatedTools], [3, 3, 0, 0]);
 });

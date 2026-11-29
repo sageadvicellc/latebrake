@@ -216,16 +216,29 @@ test('a call whose id is longer than the store allows is skipped and counted, an
   assert.equal(done.ok, true);
 });
 
-test('a log with 100,001 tool calls is cut to the 100,000 newest, says so, and the record is accepted', () => {
+test('a log with 100,001 tool calls is cut to the newest that fit a trace, says so, and the record is accepted at the default caps', () => {
   const lines = [user('prompt')];
   for (let n = 0; n < 100_001; n += 1) lines.push(line({ type: 'assistant', requestId: 'r', timestamp: '2026-11-20T10:00:05.000Z', message: { id: 'm1', model: 'claude-haiku-5-5', content: [{ type: 'tool_use', id: `t${n}`, name: 'Read', input: {} }], usage: { input_tokens: 1, output_tokens: 2 } } }));
   const result = importClaudeCode(lines.join('\n'));
   assert.ok(result.ok);
   assert.equal(result.calls.length, 1);
-  assert.equal(result.tools.length, 100_000);
-  assert.equal(result.truncatedTools, 1);
-  const { store } = made({ caps: { traceBytes: 1024 * 1024 * 1024, storeBytes: 1024 * 1024 * 1024 } });
+  assert.ok(result.tools.length > 1_000 && result.tools.length < 100_000);
+  assert.equal(result.truncatedTools, 100_001 - result.tools.length);
+  const { store } = made();
   const done = store.feed.record({ engine: 'claude-code', harness: 'plain-harness', session: 'session-1', run: 'run-1', route: 'A', feeds: result.feeds, calls: result.calls, tools: result.tools, skippedLines: 0, truncatedCalls: 0, truncatedTools: result.truncatedTools });
+  assert.equal(done.ok, true);
+});
+
+test('a log of 9,000 calls with a tool call each is cut to the newest that fit a trace, says so, and the record is accepted at the default caps', () => {
+  const lines = [user('prompt')];
+  for (let n = 0; n < 9_000; n += 1) lines.push(line({ type: 'assistant', requestId: `r${n}`, timestamp: '2026-11-20T10:00:05.000Z', message: { id: `m${n}`, model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'ok' }, { type: 'tool_use', id: `t${n}`, name: 'Read', input: {} }], stop_reason: 'tool_use', usage: { input_tokens: 1, output_tokens: 2 } } }));
+  const result = importClaudeCode(lines.join('\n'));
+  assert.ok(result.ok);
+  assert.ok(result.calls.length > 1_000 && result.calls.length <= 9_000);
+  assert.equal(result.truncatedCalls, 9_000 - result.calls.length);
+  assert.equal(result.tools.length, result.calls.length);
+  const { store } = made();
+  const done = store.feed.record({ engine: 'claude-code', harness: 'plain-harness', session: 'session-1', run: 'run-1', route: 'A', feeds: result.feeds, calls: result.calls, tools: result.tools, skippedLines: 0, truncatedCalls: result.truncatedCalls, truncatedTools: result.truncatedTools });
   assert.equal(done.ok, true);
 });
 
