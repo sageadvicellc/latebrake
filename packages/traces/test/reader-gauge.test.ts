@@ -1,0 +1,197 @@
+// The read calls of a Gauge. A Gauge needs the facts permission to read a trace, and the facts and the text permission to read prompt and reply text, each for the engines it lists. A Gauge reads and never reacts: the reaction
+// is the person's own act, so the object that a Gauge holds has no call that writes. Every call asks the grants again, so a revoke takes effect at once.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { known } from '../src/known.js';
+import { REACTION_MENU } from '../src/vocab.js';
+import { access, call, made, recorded } from './store-support.js';
+
+const value = <T>(result: { ok: true; value: T } | { ok: false; code: string }): T => {
+  assert.ok(result.ok, JSON.stringify(result));
+  return result.value;
+};
+const GOOD = REACTION_MENU[0]!.emoji;
+
+function seeded() {
+  const made_ = made();
+  const { store } = made_;
+  recorded(store, { session: 'cc-1', engine: 'claude-code', run: 'run-1', calls: [call('c1', { prompt: known_('secret prompt one'), response: known_('secret reply one') })] });
+  recorded(store, { session: 'cx-1', engine: 'codex', run: 'run-1', calls: [call('c1', { prompt: known_('secret prompt two'), response: known_('secret reply two') })] });
+  recorded(store, { session: 'oc-1', engine: 'opencode', run: 'run-2' });
+  return made_;
+}
+const known_ = (text: string) => known(text);
+
+test('a Gauge with no grant is refused every read with the code for a missing grant', () => {
+  const { store } = seeded();
+  const gauge = store.gauge(access({}));
+  const refused = { ok: false, code: 'GAUGE_GRANT_MISSING' };
+  assert.deepEqual(gauge.listTraces({}), refused);
+  assert.deepEqual(gauge.readTrace('t-cc-1'), refused);
+  assert.deepEqual(gauge.readRun('run-1'), refused);
+  assert.deepEqual(gauge.listKeystones({}), refused);
+  assert.deepEqual(gauge.readText('t-cc-1', {}), refused);
+  assert.deepEqual(gauge.status(), refused);
+});
+
+test('the facts permission lets a Gauge read the facts of its engines, and the answer holds no prompt and no reply text', () => {
+  const { store } = seeded();
+  const gauge = store.gauge(access({ facts: ['claude-code', 'codex'] }));
+  const view = value(gauge.readTrace('t-cc-1'));
+  assert.equal(view.calls.length, 1);
+  assert.deepEqual(view.calls[0]?.prompt, known({ bytes: 17, cut: false }));
+  for (const answer of [view, value(gauge.readRun('run-1')), value(gauge.listTraces({})), value(gauge.status())]) {
+    assert.equal(JSON.stringify(answer).includes('secret'), false);
+  }
+});
+
+test('the facts permission is not the text permission: text is refused, with no reason', () => {
+  const { store } = seeded();
+  const gauge = store.gauge(access({ facts: ['claude-code'] }));
+  assert.deepEqual(gauge.readText('t-cc-1', {}), { ok: false, code: 'GAUGE_GRANT_MISSING' });
+});
+
+test('the text permission with the facts permission lets a Gauge read prompt and reply text', () => {
+  const { store } = seeded();
+  const gauge = store.gauge(access({ facts: ['claude-code'], text: ['claude-code'] }));
+  const text = value(gauge.readText('t-cc-1', {}));
+  assert.deepEqual(text.texts.map(item => [item.role, item.text]), [['prompt', 'secret prompt one'], ['reply', 'secret reply one']]);
+});
+
+test('the text permission without the facts permission reads nothing: the facts are refused and the text says the facts are required', () => {
+  const { store } = seeded();
+  const gauge = store.gauge(access({ facts: [], text: ['claude-code'] }));
+  assert.deepEqual(gauge.readTrace('t-cc-1'), { ok: false, code: 'GAUGE_GRANT_MISSING' });
+  assert.deepEqual(gauge.listTraces({}), { ok: false, code: 'GAUGE_GRANT_MISSING' });
+  assert.deepEqual(gauge.readText('t-cc-1', {}), { ok: false, code: 'GAUGE_GRANT_MISSING', reason: 'facts_required' });
+});
+
+test('the pairing is checked by the reader itself: text for one engine and facts for another is not enough for either', () => {
+  const { store } = seeded();
+  const gauge = store.gauge(access({ facts: ['claude-code'], text: ['codex'] }));
+  assert.deepEqual(gauge.readText('t-cc-1', {}), { ok: false, code: 'GAUGE_GRANT_MISSING' });
+  assert.deepEqual(gauge.readText('t-cx-1', {}), { ok: false, code: 'GAUGE_TRACE_UNKNOWN' });
+});
+
+test('a Gauge reads the engines that it lists and holds, and no other: a trace of another engine is unknown, as if it were not there', () => {
+  const { store } = seeded();
+  const gauge = store.gauge(access({ engines: ['claude-code', 'codex'], facts: ['claude-code'] }));
+  assert.deepEqual(value(gauge.listTraces({})).traces.map(item => item.trace), ['t-cc-1']);
+  assert.deepEqual(gauge.readTrace('t-cx-1'), { ok: false, code: 'GAUGE_TRACE_UNKNOWN' });
+  assert.deepEqual(gauge.readTrace('t-never'), { ok: false, code: 'GAUGE_TRACE_UNKNOWN' });
+  assert.deepEqual(gauge.readTrace('t-oc-1'), { ok: false, code: 'GAUGE_TRACE_UNKNOWN' });
+  assert.deepEqual(value(gauge.readRun('run-1')).traces.map(item => item.trace), ['t-cc-1']);
+  assert.deepEqual(gauge.readRun('run-2'), { ok: false, code: 'GAUGE_TRACE_UNKNOWN' });
+  assert.deepEqual(value(gauge.readRun('run-1')).rows.map(row => row.engine), ['claude-code']);
+});
+
+test('the grant is asked for the engines that the Gauge lists and for no other engine', () => {
+  const { store } = seeded();
+  const held = access({ engines: ['claude-code'], facts: ['claude-code'] });
+  const gauge = store.gauge(held);
+  gauge.listTraces({});
+  gauge.readTrace('t-cx-1');
+  gauge.readRun('run-1');
+  assert.deepEqual([...new Set(held.checks.map(([, engine]) => engine))], ['claude-code']);
+});
+
+test('the keystones that a Gauge lists are those of the engines it may read, with the reactions of the person', () => {
+  const { store } = seeded();
+  value(store.person.react({ trace: 't-cc-1', call: 1, emoji: GOOD }));
+  value(store.person.react({ trace: 't-cx-1', call: 1, emoji: GOOD }));
+  const gauge = store.gauge(access({ facts: ['codex'] }));
+  const listed = value(gauge.listKeystones({ emoji: GOOD }));
+  assert.deepEqual(listed.traces.map(item => item.trace), ['t-cx-1']);
+  assert.deepEqual(listed.traces[0]?.reactions.map(item => item.emoji), [GOOD]);
+  assert.equal(value(gauge.readTrace('t-cx-1')).calls[0]?.reaction?.emoji, GOOD);
+});
+
+test('a Gauge cannot react for the person: the object it holds has no call that writes, and no key of the person is on it', () => {
+  const { store } = seeded();
+  const gauge = store.gauge(access({ facts: ['claude-code', 'codex', 'opencode'], text: ['claude-code', 'codex', 'opencode'] })) as unknown as Record<string, unknown>;
+  for (const name of ['react', 'removeReaction', 'unpin', 'deleteTrace', 'deleteText', 'clear', 'setRetention', 'setToolDetail', 'setCaptureText', 'setEnabled', 'rawLines', 'settings', 'expire', 'record', 'feed', 'person']) {
+    assert.equal(name in gauge, false, name);
+    assert.equal(gauge[name], undefined, name);
+  }
+  assert.deepEqual(Object.keys(gauge).sort(), ['listKeystones', 'listTraces', 'readRun', 'readText', 'readTrace', 'status']);
+  assert.equal(Object.isFrozen(gauge), true);
+  assert.equal(value(store.person.readTrace('t-cc-1')).calls[0]?.reaction, null);
+});
+
+test('the type of a Gauge has no react: a call to it does not compile', () => {
+  const { store } = seeded();
+  const gauge = store.gauge(access({ facts: ['claude-code'] }));
+  // @ts-expect-error a Gauge has no call that reacts, so the reaction stays the act of the person
+  void gauge.react;
+  // @ts-expect-error a Gauge has no call that deletes
+  void gauge.deleteTrace;
+  assert.equal(typeof gauge.readTrace, 'function');
+});
+
+test('the reaction menu is data that a Gauge may show, and it holds the four emotions and no call', () => {
+  assert.deepEqual(REACTION_MENU.map(item => Object.keys(item)), [['emoji', 'label'], ['emoji', 'label'], ['emoji', 'label'], ['emoji', 'label']]);
+  for (const item of REACTION_MENU) for (const part of Object.values(item)) assert.equal(typeof part, 'string');
+});
+
+test('every call asks the grants again, so a revoke takes effect at once', () => {
+  const { store } = seeded();
+  const facts = new Set(['claude-code']);
+  const text = new Set(['claude-code']);
+  const gauge = store.gauge({
+    engines: ['claude-code'],
+    check: (permission, engine) => ((permission === 'traces.facts' ? facts : text).has(engine) ? { ok: true } : { ok: false, reason: 'gauge_disabled' }),
+  });
+  assert.equal(gauge.readText('t-cc-1', {}).ok, true);
+  text.delete('claude-code');
+  assert.deepEqual(gauge.readText('t-cc-1', {}), { ok: false, code: 'GAUGE_GRANT_MISSING', reason: 'gauge_disabled' });
+  assert.equal(gauge.readTrace('t-cc-1').ok, true);
+  facts.delete('claude-code');
+  assert.deepEqual(gauge.readTrace('t-cc-1'), { ok: false, code: 'GAUGE_GRANT_MISSING', reason: 'gauge_disabled' });
+  assert.deepEqual(gauge.listTraces({}), { ok: false, code: 'GAUGE_GRANT_MISSING', reason: 'gauge_disabled' });
+});
+
+test('a grant check that throws, or answers with something else than an answer, refuses the read', () => {
+  const { store } = seeded();
+  const throwing = store.gauge({ engines: ['claude-code'], check: () => { throw new Error('port down'); } });
+  assert.deepEqual(throwing.readTrace('t-cc-1'), { ok: false, code: 'GAUGE_GRANT_MISSING' });
+  const strange = store.gauge({ engines: ['claude-code'], check: () => true as never });
+  assert.deepEqual(strange.listTraces({}), { ok: false, code: 'GAUGE_GRANT_MISSING' });
+  const odd = store.gauge({ engines: ['claude-code'], check: () => ({ ok: false, reason: 'made-up' }) as never });
+  assert.deepEqual(odd.listTraces({}), { ok: false, code: 'GAUGE_GRANT_MISSING' });
+});
+
+test('a Gauge that lists no engine reads nothing, and a list of engines that is not a list reads nothing', () => {
+  const { store } = seeded();
+  assert.deepEqual(store.gauge(access({ engines: [], facts: ['claude-code'] })).listTraces({}), { ok: false, code: 'GAUGE_GRANT_MISSING', reason: 'engine_not_listed' });
+  assert.deepEqual(store.gauge({ engines: 'claude-code' as never, check: () => ({ ok: true }) }).listTraces({}), { ok: false, code: 'GAUGE_GRANT_MISSING', reason: 'engine_not_listed' });
+});
+
+test('a Gauge gets the same query rules as the person, after the grant is checked', () => {
+  const { store } = seeded();
+  const gauge = store.gauge(access({ facts: ['claude-code'] }));
+  assert.deepEqual(gauge.listTraces({ limit: 0 }), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'limit' });
+  assert.deepEqual(gauge.readTrace('bad id'), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'trace' });
+  assert.deepEqual(store.gauge(access({})).listTraces({ limit: 0 }), { ok: false, code: 'GAUGE_GRANT_MISSING' });
+});
+
+test('the full tool detail is text: a Gauge with the facts permission sees the name, and the input and output only as sizes', () => {
+  const { store } = made({ toolDetail: 'full' });
+  recorded(store, { session: 'cc-1', tools: [{ call: 'c1', category: 'read', name: 'Read', input: 'secret input', output: 'secret output', at: null }] });
+  const facts = store.gauge(access({ facts: ['claude-code'] }));
+  const view = value(facts.readTrace('t-cc-1'));
+  assert.equal(view.calls[0]?.tools[0]?.name, 'Read');
+  assert.equal(JSON.stringify(view).includes('secret'), false);
+  const text = store.gauge(access({ facts: ['claude-code'], text: ['claude-code'] }));
+  assert.deepEqual(value(text.readText('t-cc-1', { role: 'tool_input' })).texts.map(item => item.text), ['secret input']);
+});
+
+test('what a Gauge gets is a new frozen value each time, so a Gauge cannot change what the next reader sees', () => {
+  const { store } = seeded();
+  const gauge = store.gauge(access({ facts: ['claude-code'] }));
+  const first = value(gauge.readTrace('t-cc-1'));
+  assert.equal(Object.isFrozen(first), true);
+  assert.equal(Object.isFrozen(first.calls), true);
+  assert.throws(() => { (first.calls as unknown as unknown[]).push(1); }, TypeError);
+  assert.notEqual(value(gauge.readTrace('t-cc-1')), first);
+  assert.deepEqual(value(gauge.readTrace('t-cc-1')), first);
+});

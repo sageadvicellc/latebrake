@@ -1,0 +1,303 @@
+// The writer of the store: a feed gives one record (the ids, the route, the feeds, the calls, and the tool calls of one session), and the store writes a trace. Every string passes the redaction pass. The person's settings
+// cut the record back. A call that is written twice is one call. A record that does not fit is refused whole.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { gap, known } from '../src/known.js';
+import { call, DAY, input, made, recorded, START, tool } from './store-support.js';
+
+const lines = (store: ReturnType<typeof made>['store'], trace: string) => {
+  const raw = store.person.rawLines(trace);
+  assert.ok(raw.ok);
+  return { facts: raw.value.facts.map(line => JSON.parse(line) as Record<string, unknown>), text: raw.value.text.map(line => JSON.parse(line) as Record<string, unknown>) };
+};
+
+test('a record writes one trace for the session, named by the session, with the ids, the route, and the feeds in its header', () => {
+  const { store } = made();
+  const result = store.feed.record(input({ feeds: ['engine-log', 'codex-stream'] }));
+  assert.deepEqual(result, { ok: true, value: { trace: 't-session-1', written: 1, duplicates: 0, off: false } });
+  const { facts } = lines(store, 't-session-1');
+  assert.deepEqual(facts[0], { format: 'bowerloom/trace/v1', id: 't-session-1', engine: 'claude-code', harness: 'plain-harness', session: 'session-1', run: 'run-1', route: 'A', feeds: ['engine-log', 'codex-stream'], createdAt: Date.parse('2026-11-25T00:00:00.000Z') });
+});
+
+test('a call is one event with its facts, and its text is in the text file and nowhere in the facts', () => {
+  const { store } = made();
+  const trace = recorded(store);
+  const { facts, text } = lines(store, trace);
+  assert.equal(facts.length, 2);
+  const event = facts[1] as Record<string, unknown>;
+  assert.equal(event['v'], 1);
+  assert.equal(event['seq'], 1);
+  assert.equal(event['kind'], 'call');
+  assert.match(String(event['write']), /^[0-9a-f]{32}$/);
+  assert.equal(event['at'], Date.parse('2026-11-25T00:00:03.000Z'));
+  assert.deepEqual(event['model'], { known: true, value: 'test-model' });
+  assert.deepEqual(event['prompt'], { known: true, value: { bytes: 5, cut: false } });
+  assert.deepEqual(event['response'], { known: true, value: { bytes: 5, cut: false } });
+  assert.deepEqual(event['redactions'], { homePath: 0, email: 0, phone: 0, token: 0 });
+  assert.equal(JSON.stringify(facts).includes('hello'), false);
+  assert.equal(JSON.stringify(facts).includes('world'), false);
+  assert.deepEqual(text.map(line => [line['seq'], line['event'], line['role'], line['text'], line['cut'], line['redactions']]), [[1, 1, 'prompt', 'hello', false, 0], [2, 1, 'reply', 'world', false, 0]]);
+});
+
+test('no total and no rate is ever written: the stored lines hold the counts and the times only', () => {
+  const { store } = made();
+  const trace = recorded(store, { calls: [call('c1'), call('c2')] });
+  const raw = store.person.rawLines(trace);
+  assert.ok(raw.ok);
+  const all = [...raw.value.facts, ...raw.value.text].join('\n');
+  for (const word of ['tokensPerSecond', 'tokens_per_second', 'totals', 'total', 'rate', 'perSecond']) assert.equal(all.includes(word), false, word);
+});
+
+test('the same call written twice is one call, and the second record reports a duplicate and writes nothing', () => {
+  const { store } = made();
+  recorded(store);
+  const again = store.feed.record(input());
+  assert.deepEqual(again, { ok: true, value: { trace: 't-session-1', written: 0, duplicates: 1, off: false } });
+  const { facts, text } = lines(store, 't-session-1');
+  assert.equal(facts.length, 2);
+  assert.equal(text.length, 2);
+});
+
+test('the engine key of a call is never stored, only a hash of it', () => {
+  const { store } = made();
+  const trace = recorded(store, { calls: [call('engine-own-id-12345')] });
+  const raw = store.person.rawLines(trace);
+  assert.ok(raw.ok);
+  assert.equal([...raw.value.facts, ...raw.value.text].join('\n').includes('engine-own-id-12345'), false);
+});
+
+test('a later record of the same session adds new calls and keeps the old ones, in order, with the next sequence numbers', () => {
+  const { store } = made();
+  recorded(store);
+  const result = store.feed.record(input({ calls: [call('c1'), call('c2')], feeds: ['engine-log', 'codex-stream'] }));
+  assert.deepEqual(result, { ok: true, value: { trace: 't-session-1', written: 1, duplicates: 1, off: false } });
+  const { facts } = lines(store, 't-session-1');
+  assert.deepEqual(facts.slice(1).map(event => event['seq']), [1, 2]);
+  const trace = store.person.readTrace('t-session-1');
+  assert.ok(trace.ok);
+  assert.deepEqual(trace.value.feeds, ['engine-log', 'codex-stream']);
+});
+
+test('a record that names a session with other ids than its trace is refused, and nothing is written', () => {
+  const { store } = made();
+  recorded(store);
+  for (const over of [{ engine: 'codex' }, { harness: 'other-harness' }, { run: 'run-2' }]) {
+    assert.deepEqual(store.feed.record(input({ ...over, calls: [call('c9')] })), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'mismatch' });
+  }
+  assert.equal(lines(store, 't-session-1').facts.length, 2);
+});
+
+test('text passes the redaction pass before it is written, and the count of each kind is recorded with the call', () => {
+  const { store } = made();
+  const prompt = 'Read /Users/someone-else/notes.txt, mail pasted.contact@example.invalid, call +1 (555) 010-0199';
+  const response = `Key ${'sk-'}${'q'.repeat(24)} was in /home/another/x`;
+  const trace = recorded(store, { calls: [call('c1', { prompt: known(prompt), response: known(response) })] });
+  const { facts, text } = lines(store, trace);
+  assert.equal(text[0]?.['text'], 'Read ~/notes.txt, mail [redacted], call [redacted]');
+  assert.equal(text[1]?.['text'], 'Key [redacted] was in ~/x');
+  assert.equal(text[0]?.['redactions'], 3);
+  assert.equal(text[1]?.['redactions'], 2);
+  assert.deepEqual(facts[1]?.['redactions'], { homePath: 2, email: 1, phone: 1, token: 1 });
+  const raw = JSON.stringify([facts, text]);
+  for (const leaked of ['someone-else', 'pasted.contact', '555', 'qqqq', 'another']) assert.equal(raw.includes(leaked), false, leaked);
+});
+
+test('the home folders of this computer are hidden too', () => {
+  const { store } = made({ homes: ['/Volumes/Data/the-owner'] });
+  const trace = recorded(store, { calls: [call('c1', { prompt: known('see /Volumes/Data/the-owner/work') })] });
+  assert.equal(lines(store, trace).text[0]?.['text'], 'see ~/work');
+});
+
+test('a text over the cap is cut on a character edge and marked cut, after the redaction, so a token at the cut is gone whole', () => {
+  const { store } = made();
+  const token = `ghp_${'a1B2'.repeat(9)}`;
+  const long = `${'x'.repeat(256 * 1024 - 10)} ${token} tail`;
+  const trace = recorded(store, { calls: [call('c1', { prompt: known(long), response: known(`${'\u{1F62B}'.repeat(70_000)}`) })] });
+  const { facts, text } = lines(store, trace);
+  const prompt = String(text[0]?.['text']);
+  assert.equal(text[0]?.['cut'], true);
+  assert.ok(Buffer.byteLength(prompt) <= 256 * 1024);
+  assert.equal(prompt.includes('ghp_'), false);
+  const reply = String(text[1]?.['text']);
+  assert.equal(text[1]?.['cut'], true);
+  assert.ok(Buffer.byteLength(reply) <= 256 * 1024);
+  assert.equal(/[\ud800-\udbff](?![\udc00-\udfff])/.test(reply), false, 'no lone surrogate at the cut');
+  assert.deepEqual(facts[1]?.['prompt'], { known: true, value: { bytes: Buffer.byteLength(prompt), cut: true } });
+});
+
+test('a gap in the input stays a gap with its reason, and an empty reply is written as a real empty text', () => {
+  const { store } = made();
+  const trace = recorded(store, { calls: [call('c1', { prompt: gap('not_in_feed'), response: known(''), model: gap('malformed'), outcome: gap('not_in_feed'), endedAt: gap('not_finished') })] });
+  const { facts, text } = lines(store, trace);
+  assert.deepEqual(facts[1]?.['prompt'], { known: false, gap: 'not_in_feed' });
+  assert.deepEqual(facts[1]?.['response'], { known: true, value: { bytes: 0, cut: false } });
+  assert.deepEqual(facts[1]?.['model'], { known: false, gap: 'malformed' });
+  assert.deepEqual(facts[1]?.['outcome'], { known: false, gap: 'not_in_feed' });
+  assert.deepEqual(text, []);
+});
+
+test('with text capture off the text is not written, whatever the feed gives, and the gap says it is off', () => {
+  const { store } = made({ captureText: false });
+  const trace = recorded(store);
+  const { facts, text } = lines(store, trace);
+  assert.deepEqual(text, []);
+  assert.deepEqual(facts[1]?.['prompt'], { known: false, gap: 'text_off' });
+  assert.deepEqual(facts[1]?.['response'], { known: false, gap: 'text_off' });
+});
+
+test('tool calls are cut back to the setting: the category only by default, the name at names, and the input and output at full, in the text file', () => {
+  const calls = [call('c1')];
+  const tools = [tool(), tool({ category: 'mcp', name: 'mcp__srv__lookup', input: 'in', output: 'out' })];
+  const byDetail = (toolDetail: 'categories' | 'names' | 'full') => {
+    const { store } = made({ toolDetail });
+    const trace = recorded(store, { calls, tools });
+    return lines(store, trace);
+  };
+  const categories = byDetail('categories');
+  assert.deepEqual(categories.facts.slice(2).map(event => [event['kind'], event['category'], event['name'], event['call']]), [['tool', 'read', null, 1], ['tool', 'mcp', null, 1]]);
+  assert.equal(JSON.stringify(categories).includes('"Read"'), false);
+  assert.equal(JSON.stringify(categories).includes('mcp__srv'), false);
+  assert.deepEqual(categories.text.map(line => line['role']), ['prompt', 'reply']);
+  const names = byDetail('names');
+  assert.deepEqual(names.facts.slice(2).map(event => event['name']), ['Read', 'mcp__srv__lookup']);
+  assert.deepEqual(names.text.map(line => line['role']), ['prompt', 'reply']);
+  const full = byDetail('full');
+  assert.deepEqual(full.text.map(line => [line['role'], line['text']]), [['prompt', 'hello'], ['reply', 'world'], ['tool_input', '{"file_path":"a.txt"}'], ['tool_output', 'text of a'], ['tool_input', 'in'], ['tool_output', 'out']]);
+  assert.deepEqual(full.facts[2]?.['input'], { bytes: 21, cut: false });
+  assert.deepEqual(full.facts[2]?.['output'], { bytes: 9, cut: false });
+  assert.equal(categories.facts[2]?.['input'], null);
+});
+
+test('redaction runs at every tool detail: a name or a text with a home path or an email is hidden', () => {
+  const { store } = made({ toolDetail: 'full' });
+  const trace = recorded(store, { tools: [tool({ name: 'Read', input: '{"path":"/Users/x1/a.txt"}', output: 'by owner@example.invalid' })] });
+  const { facts, text } = lines(store, trace);
+  assert.equal(text[2]?.['text'], '{"path":"~/a.txt"}');
+  assert.equal(text[3]?.['text'], 'by [redacted]');
+  assert.deepEqual(facts[2]?.['redactions'], { homePath: 1, email: 1, phone: 0, token: 0 });
+  const secretName = `sk-${'z'.repeat(24)}`;
+  const named = recorded(store, { session: 'session-2', calls: [call('c1')], tools: [tool({ name: secretName })] });
+  assert.equal(lines(store, named).facts[2]?.['name'], null);
+});
+
+test('a tool call keeps the call it belongs to, and a tool call with no call is kept with none', () => {
+  const { store } = made();
+  const trace = recorded(store, { calls: [call('c1'), call('c2')], tools: [tool({ call: 'c2' }), tool({ call: null }), tool({ call: 'nothing-like-it' })] });
+  const events = lines(store, trace).facts.slice(1);
+  assert.deepEqual(events.map(event => [event['seq'], event['kind'], event['call']]), [[1, 'call', undefined], [2, 'call', undefined], [3, 'tool', 2], [4, 'tool', null], [5, 'tool', null]]);
+});
+
+test('a tool call written twice is one tool call', () => {
+  const { store } = made();
+  recorded(store, { tools: [tool(), tool({ category: 'edit' })] });
+  const again = store.feed.record(input({ tools: [tool(), tool({ category: 'edit' })] }));
+  assert.deepEqual(again, { ok: true, value: { trace: 't-session-1', written: 0, duplicates: 3, off: false } });
+});
+
+test('the time of an event is the end of the call, then its start, then the clock', () => {
+  const { store, time } = made();
+  time.set(Date.parse('2026-11-26T00:00:00.000Z'));
+  const trace = recorded(store, { calls: [call('a', { endedAt: known(5_000) }), call('b', { endedAt: gap('not_finished'), startedAt: known(6_000) }), call('c', { endedAt: gap('not_finished'), startedAt: gap('not_in_feed') })] });
+  assert.deepEqual(lines(store, trace).facts.slice(1).map(event => event['at']), [5_000, 6_000, Date.parse('2026-11-26T00:00:00.000Z')]);
+});
+
+test('while tracing is off nothing is written, and the answer says so', () => {
+  const { store } = made({ enabled: false });
+  assert.deepEqual(store.feed.record(input()), { ok: true, value: { trace: 't-session-1', written: 0, duplicates: 0, off: true } });
+  assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
+  assert.equal(store.person.setEnabled(true).ok, true);
+  assert.deepEqual(store.feed.record(input()), { ok: true, value: { trace: 't-session-1', written: 1, duplicates: 0, off: false } });
+});
+
+test('a record that is not well formed is refused with the part that is wrong, and nothing is written', () => {
+  const { store } = made();
+  const bad = (over: Record<string, unknown>) => store.feed.record({ ...input(), ...over } as never);
+  const reason = (result: ReturnType<typeof bad>): string => (result.ok ? 'ok' : 'reason' in result ? String(result.reason) : String((result as { code: string }).code));
+  assert.equal(reason(store.feed.record(null as never)), 'request');
+  assert.equal(reason(store.feed.record([] as never)), 'request');
+  assert.equal(reason(bad({ engine: 'Claude Code' })), 'engine');
+  assert.equal(reason(bad({ engine: 5 })), 'engine');
+  assert.equal(reason(bad({ harness: '' })), 'harness');
+  assert.equal(reason(bad({ session: 'a/b' })), 'session');
+  assert.equal(reason(bad({ run: 'RUN' })), 'run');
+  assert.equal(reason(bad({ route: 'Z' })), 'route');
+  assert.equal(reason(bad({ feeds: [] })), 'feeds');
+  assert.equal(reason(bad({ feeds: ['engine-log', 'engine-log'] })), 'feeds');
+  assert.equal(reason(bad({ feeds: ['nope'] })), 'feeds');
+  assert.equal(reason(bad({ calls: 'x' })), 'calls');
+  assert.equal(reason(bad({ calls: [{ key: 'k' }] })), 'calls');
+  assert.equal(reason(bad({ calls: [call('c1', { prompt: { known: true, value: 5 } as never })] })), 'calls');
+  assert.equal(reason(bad({ calls: [call('c1', { startedAt: known(-1) })] })), 'calls');
+  assert.equal(reason(bad({ calls: [call('c1', { tokens: { ...call('x').tokens, input: known(1.5) } })] })), 'calls');
+  assert.equal(reason(bad({ calls: [call('c1', { outcome: known('fine' as never) })] })), 'calls');
+  assert.equal(reason(bad({ calls: [call('c1', { model: gap('bogus' as never) })] })), 'calls');
+  assert.equal(reason(bad({ calls: [call('')] })), 'calls');
+  assert.equal(reason(bad({ calls: [call('x'.repeat(257))] })), 'calls');
+  assert.equal(reason(bad({ tools: [{ ...tool(), category: 'magic' }] })), 'tools');
+  assert.equal(reason(bad({ tools: 5 })), 'tools');
+  assert.equal(reason(bad({ extra: 1 })), 'request');
+  assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
+});
+
+test('an id that looks like a secret is refused with its own code, and nothing is written', () => {
+  const { store } = made();
+  const secret = `sk-${'a'.repeat(24)}`;
+  assert.deepEqual(store.feed.record(input({ run: secret })), { ok: false, code: 'GAUGE_TRACE_SECRET_FOUND', reason: 'run' });
+  assert.deepEqual(store.feed.record(input({ harness: secret })), { ok: false, code: 'GAUGE_TRACE_SECRET_FOUND', reason: 'harness' });
+  assert.deepEqual(store.feed.record(input({ session: secret })), { ok: false, code: 'GAUGE_TRACE_SECRET_FOUND', reason: 'session' });
+  assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
+});
+
+test('the model name that holds a secret shape is a gap, and a call keeps all its other facts', () => {
+  const { store } = made();
+  const trace = recorded(store, { calls: [call('c1', { model: known(`sk-${'a'.repeat(24)}`) })] });
+  const event = lines(store, trace).facts[1];
+  assert.deepEqual(event?.['model'], { known: false, gap: 'malformed' });
+  assert.deepEqual(event?.['tokens'] && (event['tokens'] as Record<string, unknown>)['input'], { known: true, value: 10 });
+});
+
+test('a record is written whole or not at all: a cap that it would pass refuses it with the name of the cap', () => {
+  const small = (caps: Record<string, number>) => made({ caps });
+  let { store } = small({ traceEvents: 3 });
+  assert.deepEqual(store.feed.record(input({ calls: [call('1'), call('2'), call('3'), call('4')] })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'trace_events' });
+  assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
+  assert.equal(store.feed.record(input({ calls: [call('1'), call('2')] })).ok, true);
+  assert.deepEqual(store.feed.record(input({ calls: [call('1'), call('2'), call('3'), call('4')] })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'trace_events' });
+  assert.equal(store.feed.record(input({ calls: [call('1'), call('2'), call('3')] })).ok, true, 'a record that fits exactly is written');
+  assert.equal(lines(store, 't-session-1').facts.length, 4);
+  ({ store } = small({ traceBytes: 1000 }));
+  assert.deepEqual(store.feed.record(input({ calls: [call('1'), call('2'), call('3'), call('4')] })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'trace_bytes' });
+  assert.equal(store.feed.record(input({ calls: [call('1')] })).ok, true);
+  ({ store } = small({ textBytes: 20 }));
+  assert.deepEqual(store.feed.record(input({ calls: [call('1', { response: known('x'.repeat(100)) })] })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'text_bytes' });
+  ({ store } = small({ traces: 1 }));
+  assert.equal(store.feed.record(input()).ok, true);
+  assert.deepEqual(store.feed.record(input({ session: 'session-2' })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'traces' });
+  assert.equal(store.feed.record(input({ calls: [call('c1'), call('c2')] })).ok, true, 'a trace that exists still takes calls');
+  ({ store } = small({ groups: 1 }));
+  assert.equal(store.feed.record(input()).ok, true);
+  assert.equal(store.feed.record(input({ session: 'session-2' })).ok, true, 'a second trace of the same run is the same group');
+  assert.deepEqual(store.feed.record(input({ session: 'session-3', run: 'run-2' })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'groups' });
+});
+
+test('with text capture off no text of any role is written, not even the arguments of a tool at the detail full', () => {
+  const { store } = made({ captureText: false, toolDetail: 'full' });
+  const trace = recorded(store, { tools: [tool()] });
+  const { facts, text } = lines(store, trace);
+  assert.deepEqual(text, []);
+  assert.equal(facts[2]?.['input'], null);
+  assert.equal(facts[2]?.['name'], 'Read');
+});
+
+test('a full store runs retention at once, and refuses only when retention frees too little', () => {
+  const { store, time } = made({ caps: { storeBytes: 2400 } });
+  recorded(store, { session: 'session-1', calls: [call('c1', { endedAt: known(START + 1000) })] });
+  assert.equal(store.feed.record(input({ session: 'session-2', calls: [call('c1', { endedAt: known(START + 2000) })] })).ok, true);
+  const names = (): string[] => { const listed = store.person.listTraces({}); assert.ok(listed.ok); return listed.value.traces.map(item => item.trace); };
+  assert.deepEqual(names(), ['t-session-2', 't-session-1']);
+  time.advance(40 * DAY);
+  assert.equal(store.feed.record(input({ session: 'session-3', calls: [call('c1', { endedAt: known(START + 40 * DAY) })] })).ok, true, 'the two old traces went to make room');
+  assert.deepEqual(names(), ['t-session-3']);
+  const tight = made({ caps: { storeBytes: 400 } });
+  assert.deepEqual(tight.store.feed.record(input()), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'store_bytes' });
+});

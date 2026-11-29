@@ -16,6 +16,8 @@ export const MAX_TRACES = 20_000;
 /** The caps on keystones (reacted traces): a proposal for the person to confirm. */
 export const MAX_KEYSTONES = 500;
 export const MAX_KEYSTONE_BYTES = 256 * 1024 * 1024;
+/** The most bytes of the text file of one trace. This is a proposal that the person confirms: the spec gives the text file its own cap and no number. */
+export const MAX_TEXT_FILE_BYTES = 64 * 1024 * 1024;
 /** The most bytes (UTF-8) of one text record. A longer text is cut on a character edge and marked `cut`. */
 export const MAX_TEXT_BYTES = 256 * 1024;
 /** The page of a list read: the default and the most. */
@@ -23,6 +25,7 @@ export const DEFAULT_PAGE = 50;
 export const MAX_PAGE = 200;
 /** The most model calls, and the most tool calls, that one record to the store may hold. */
 export const MAX_CALLS_PER_RECORD = 10_000;
+export const MAX_TOOLS_PER_RECORD = 100_000;
 
 /** How much of each tool call is kept. `categories` (the default) keeps the category only. `names` adds the name of the tool. `full` adds the arguments and the output, in the text file. */
 export const TOOL_DETAILS = Object.freeze(['categories', 'names', 'full'] as const);
@@ -90,3 +93,16 @@ export const REACTION_MENU: readonly ReactionChoice[] = Object.freeze([
 export function checkRetention(value: unknown): { readonly ok: true; readonly value: number } | { readonly ok: false } {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= MIN_RETENTION_DAYS && value <= MAX_RETENTION_DAYS ? { ok: true, value } : { ok: false };
 }
+
+/**
+ * Why a traces request or record was refused with `GAUGE_TRACE_INVALID`. `request`: not a plain record of the fields of the call. `engine`, `harness`, `session`, `run`: that id is not of its shape. `route`, `feeds`, `calls`, `tools`: that part of a
+ * record is wrong. `mismatch`: the session has a trace with other ids. `query`: a field that the query does not have, or a value that is not of its kind. `cursor`, `limit`: that part of a query is wrong. `trace`: the id of a trace is not of its shape.
+ * `call`: the call is not a model call of the trace. `emoji`: the value is not one emoji. `retention`: not a whole number of days from 1 to 365. `detail`: not one of the three tool detail levels. `setting`: a switch that is not true or false.
+ * A reason never holds a value that a caller sent.
+ */
+export const INVALID_REASONS = Object.freeze(['request', 'engine', 'harness', 'session', 'run', 'route', 'feeds', 'calls', 'tools', 'mismatch', 'query', 'cursor', 'limit', 'trace', 'call', 'emoji', 'retention', 'detail', 'setting'] as const);
+export type InvalidReason = (typeof INVALID_REASONS)[number];
+
+/** The caps that can refuse a write with `GAUGE_TRACE_STORE_FULL`, each named as the reason. */
+export const CAP_NAMES = Object.freeze(['traces', 'groups', 'trace_bytes', 'trace_events', 'text_bytes', 'store_bytes', 'keystones', 'keystone_bytes'] as const);
+export type CapName = (typeof CAP_NAMES)[number];

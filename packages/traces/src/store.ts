@@ -1,0 +1,428 @@
+import { createHash } from 'node:crypto';
+import { isEmoji, normalizeEmoji } from './emoji.js';
+import type { Known } from './known.js';
+import { gap, isKnown, known } from './known.js';
+import { modelName } from './feed-read.js';
+import { toolName } from './tools.js';
+import { NO_REDACTIONS, addCounts, redact, type RedactionCounts } from './redact.js';
+import { checkRecord, type RecordInput, type RecordRefusal } from './record.js';
+import { createReads, answer, invalid, isTraceId, unknown, type Answer, type ReadApi } from './reads.js';
+import { createGaugeTraces, type GaugeAccess, type GaugeTraces } from './reader.js';
+import { eventLine, factBytesOf, headerLine, lineBytes, textLine, type CallEvent, type ReactionEvent, type StoredEvent, type TextMark, type TextRecord, type ToolEvent, type TraceState } from './trace-state.js';
+import {
+  DEFAULT_RETENTION_DAYS, DEFAULT_TOOL_DETAIL, MAX_EVENTS_PER_TRACE, MAX_GROUPS, MAX_KEYSTONES, MAX_KEYSTONE_BYTES, MAX_STORE_BYTES, MAX_TEXT_BYTES, MAX_TEXT_FILE_BYTES, MAX_TRACES, MAX_TRACE_BYTES,
+  checkRetention, isToolDetail, type CapName, type TextRole, type ToolDetail,
+} from './vocab.js';
+import { reactionsOf } from './views.js';
+import { hasExactly, plainRecord } from '../../relay/src/read.js';
+
+/**
+ * The trace store of the contract: the writer that a feed uses, the acts of the person, the reads of the person, and the reads of a Gauge. It lives in memory and holds the rules that the Rust core will hold on disk: the lines it writes
+ * (`rawLines`), the caps, the retention, the pins, and the redaction pass. Nothing here touches a file, a socket, or a clock of its own: the clock is the `now` option.
+ *
+ * Who may do what: `feed` writes. `person` reads everything and does every act: reaction, pin, delete, clear, and the settings. `gauge(access)` reads under the grants of a Gauge and holds no call that writes. The core calls `expire`.
+ */
+
+export interface Caps {
+  readonly traces: number;
+  readonly groups: number;
+  readonly traceBytes: number;
+  readonly traceEvents: number;
+  readonly textBytes: number;
+  readonly storeBytes: number;
+  readonly keystones: number;
+  readonly keystoneBytes: number;
+}
+
+export const DEFAULT_CAPS: Caps = Object.freeze({
+  traces: MAX_TRACES, groups: MAX_GROUPS, traceBytes: MAX_TRACE_BYTES, traceEvents: MAX_EVENTS_PER_TRACE, textBytes: MAX_TEXT_FILE_BYTES, storeBytes: MAX_STORE_BYTES, keystones: MAX_KEYSTONES, keystoneBytes: MAX_KEYSTONE_BYTES,
+});
+
+export interface TraceStoreOptions {
+  /** The clock, in milliseconds since the epoch. */
+  readonly now?: () => number;
+  /** Tracing is off until the person turns it on. */
+  readonly enabled?: boolean;
+  readonly retentionDays?: number;
+  readonly toolDetail?: ToolDetail;
+  readonly captureText?: boolean;
+  /** The home folders of this computer, which the redaction pass hides. */
+  readonly homes?: readonly string[];
+  readonly caps?: Partial<Caps>;
+}
+
+export interface Settings {
+  readonly enabled: boolean;
+  readonly retentionDays: number;
+  readonly toolDetail: ToolDetail;
+  readonly captureText: boolean;
+}
+
+export type StoreFull = { readonly ok: false; readonly code: 'GAUGE_TRACE_STORE_FULL'; readonly reason: CapName };
+const full = (reason: CapName): StoreFull => ({ ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason });
+
+export interface Recorded {
+  /** The id of the trace, or `null` when tracing is off and the record names no session. */
+  readonly trace: string | null;
+  /** How many events were written. */
+  readonly written: number;
+  /** How many calls and tool calls were already in the trace, so nothing was written for them. */
+  readonly duplicates: number;
+  /** True when tracing is off, so nothing was written. */
+  readonly off: boolean;
+}
+export type RecordAnswer = { readonly ok: true; readonly value: Recorded } | RecordRefusal | StoreFull;
+
+export interface PersonStatus extends Settings {
+  readonly traces: number;
+  readonly runs: number;
+  readonly keystones: number;
+  readonly redactions: number;
+  readonly textDeletedTraces: number;
+  /** The bytes of the fact lines, and of the text lines. */
+  readonly bytes: number;
+  readonly textBytes: number;
+}
+
+export interface Reacted {
+  readonly trace: string;
+  readonly call: number;
+  /** The emoji now, or `null` for a removal. */
+  readonly emoji: string | null;
+  /** The sequence number of the latest reaction event of the call, or `null` when it has none. */
+  readonly seq: number | null;
+  /** False when the call already had this reaction, so nothing was written. */
+  readonly changed: boolean;
+}
+
+type Done<T> = { readonly ok: true; readonly value: T };
+type SetRefusal = { readonly ok: false; readonly code: 'GAUGE_TRACE_INVALID'; readonly reason: 'retention' | 'detail' | 'setting' };
+
+export interface Person extends ReadApi {
+  settings(): Settings;
+  status(): Answer<PersonStatus>;
+  setEnabled(enabled: boolean): Done<{ readonly enabled: boolean }> | SetRefusal;
+  setRetention(days: number): Done<{ readonly retentionDays: number }> | SetRefusal;
+  setToolDetail(detail: ToolDetail): Done<{ readonly toolDetail: ToolDetail }> | SetRefusal;
+  setCaptureText(capture: boolean): Done<{ readonly captureText: boolean }> | SetRefusal;
+  /** The person reacts to a model call. A new emoji is a new event, and the latest counts. The first reaction pins the trace. */
+  react(request: { readonly trace: string; readonly call: number; readonly emoji: string }): Answer<Reacted> | StoreFull;
+  /** The person removes a reaction. It is a new event, and the trace stays pinned. */
+  removeReaction(request: { readonly trace: string; readonly call: number }): Answer<Reacted> | StoreFull;
+  unpin(trace: string): Answer<{ readonly trace: string; readonly pinned: false }>;
+  deleteTrace(trace: string): Answer<{ readonly removed: 1 }>;
+  /** Deletes the text of one trace, or of every trace when no trace is given. The facts stay. */
+  deleteText(trace?: string | undefined): Answer<{ readonly traces: number }>;
+  clear(): Answer<{ readonly removed: number }>;
+  /** The lines of the files, as a program that reads the files would see them: the header and the events, and the text records. */
+  rawLines(trace: string): Answer<{ readonly facts: readonly string[]; readonly text: readonly string[] }>;
+}
+
+export interface TraceStore {
+  readonly feed: { record(input: RecordInput): RecordAnswer };
+  readonly person: Person;
+  gauge(access: GaugeAccess): GaugeTraces;
+  /** Retention: removes the traces whose last event is older than the retention period, except the pinned ones. The core runs it. */
+  expire(): { readonly removed: number };
+}
+
+const DAY = 86_400_000;
+const RAW_TEXT_LIMIT = 16 * 1024 * 1024;
+const hash = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 32);
+
+/** Cuts a text to the cap in bytes, on the edge of a character. */
+function cutText(text: string): { readonly text: string; readonly cut: boolean } {
+  const bytes = Buffer.from(text, 'utf8');
+  if (bytes.length <= MAX_TEXT_BYTES) return { text, cut: false };
+  let end = MAX_TEXT_BYTES;
+  // A byte that starts with the bits 10 continues a character, so the cut moves back to the start of that character.
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end -= 1;
+  return { text: bytes.subarray(0, end).toString('utf8'), cut: true };
+}
+
+const positive = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+
+function readCaps(given: Partial<Caps> | undefined): Caps {
+  const caps: Record<string, number> = { ...DEFAULT_CAPS };
+  for (const [name, value] of Object.entries(given ?? {})) {
+    if (!(name in DEFAULT_CAPS) || !positive(value)) throw new TypeError(`traces: the cap ${name} is a whole number of 1 or more`);
+    caps[name] = value;
+  }
+  return Object.freeze(caps) as unknown as Caps;
+}
+
+export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
+  const clock = options.now ?? Date.now;
+  const settings = {
+    enabled: options.enabled ?? false,
+    retentionDays: options.retentionDays ?? DEFAULT_RETENTION_DAYS,
+    toolDetail: options.toolDetail ?? DEFAULT_TOOL_DETAIL,
+    captureText: options.captureText ?? true,
+  };
+  if (typeof settings.enabled !== 'boolean' || typeof settings.captureText !== 'boolean' || !isToolDetail(settings.toolDetail) || !checkRetention(settings.retentionDays).ok) throw new TypeError('traces: a setting of the store is not of its kind');
+  const caps = readCaps(options.caps);
+  const homes = options.homes ?? [];
+  const traces = new Map<string, TraceState>();
+  const now = (): number => Math.floor(clock());
+
+  const bytesOf = (trace: TraceState): number => factBytesOf(trace) + trace.textBytes;
+  const storeBytes = (): number => [...traces.values()].reduce((sum, trace) => sum + bytesOf(trace), 0);
+  const runCount = (): number => new Set([...traces.values()].map(trace => trace.run)).size;
+  const keystones = (): TraceState[] => [...traces.values()].filter(trace => trace.pinned);
+  const lastEventAt = (trace: TraceState): number => trace.events.reduce((latest, event) => (event.at > latest ? event.at : latest), trace.events.length === 0 ? trace.createdAt : 0);
+
+  function expire(except?: string): { removed: number } {
+    const edge = now() - settings.retentionDays * DAY;
+    let removed = 0;
+    for (const [id, trace] of [...traces]) {
+      if (trace.pinned || id === except || lastEventAt(trace) >= edge) continue;
+      traces.delete(id);
+      removed += 1;
+    }
+    return { removed };
+  }
+
+  /** The caps that a write of `extra` bytes to a trace would pass, in order, or `undefined`. `trace` is the trace as it would be. */
+  function overCap(trace: TraceState, events: number, factBytes: number, textBytes: number, existing: TraceState | undefined): CapName | undefined {
+    if (events > caps.traceEvents) return 'trace_events';
+    if (factBytes > caps.traceBytes) return 'trace_bytes';
+    if (textBytes > caps.textBytes) return 'text_bytes';
+    const others = storeBytes() - (existing === undefined ? 0 : bytesOf(existing));
+    const mine = factBytes + textBytes;
+    if (others + mine > caps.storeBytes) {
+      expire(trace.id);
+      const remaining = storeBytes() - (existing === undefined || !traces.has(existing.id) ? 0 : bytesOf(existing));
+      if (remaining + mine > caps.storeBytes) return 'store_bytes';
+    }
+    if (trace.pinned) {
+      const others2 = keystones().filter(item => item.id !== trace.id).reduce((sum, item) => sum + bytesOf(item), 0);
+      if (others2 + mine > caps.keystoneBytes) return 'keystone_bytes';
+    }
+    return undefined;
+  }
+
+  const feed = {
+    record(raw: RecordInput): RecordAnswer {
+      if (!settings.enabled) {
+        const session = plainRecord(raw)?.get('session');
+        return { ok: true, value: { trace: typeof session === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(session) ? `t-${session}` : null, written: 0, duplicates: 0, off: true } };
+      }
+      const checked = checkRecord(raw);
+      if (!checked.ok) return checked;
+      const input = checked.value;
+      const id = `t-${input.session}`;
+      const existing = traces.get(id);
+      if (existing !== undefined && (existing.engine !== input.engine || existing.harness !== input.harness || existing.run !== input.run)) return { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'mismatch' };
+      if (existing === undefined) {
+        if (traces.size >= caps.traces) return full('traces');
+        if (![...traces.values()].some(trace => trace.run === input.run) && runCount() >= caps.groups) return full('groups');
+      }
+      const at0 = now();
+      const draft: TraceState = existing ?? {
+        id, engine: input.engine, harness: input.harness, session: input.session, run: input.run, route: input.route, createdAt: at0, feeds: [], events: [], texts: [], writes: new Map(),
+        nextSeq: 1, nextTextSeq: 1, pinned: false, textDeleted: false, eventBytes: 0, textBytes: 0,
+      };
+      const feeds = [...new Set([...draft.feeds, ...input.feeds])];
+      const events: StoredEvent[] = [], texts: TextRecord[] = [], writes = new Map<string, number>();
+      let seq = draft.nextSeq, textSeq = draft.nextTextSeq, duplicates = 0, eventBytes = 0, textBytes = 0;
+      const seen = (write: string): number | undefined => draft.writes.get(write) ?? writes.get(write);
+
+      /** Makes the mark of one text and, when it is kept, its record. The text is redacted whole, then cut. */
+      const textMark = (field: Known<string>, event: number, at: number, role: TextRole): { mark: Known<TextMark>; counts: RedactionCounts } => {
+        if (draft.textDeleted) return { mark: isKnown(field) ? gap('text_deleted') : field, counts: NO_REDACTIONS };
+        if (!settings.captureText) return { mark: gap('text_off'), counts: NO_REDACTIONS };
+        if (!isKnown(field)) return { mark: field, counts: NO_REDACTIONS };
+        const redacted = redact(field.value.length > RAW_TEXT_LIMIT ? field.value.slice(0, RAW_TEXT_LIMIT) : field.value, { homes });
+        const cut = cutText(redacted.text);
+        const size = Buffer.byteLength(cut.text, 'utf8');
+        if (size > 0) {
+          const record: TextRecord = { seq: textSeq, at, event, role, text: cut.text, cut: cut.cut, redactions: redacted.total };
+          textSeq += 1;
+          texts.push(record);
+          textBytes += lineBytes(textLine(record));
+        }
+        return { mark: known({ bytes: size, cut: cut.cut }), counts: redacted.counts };
+      };
+      const push = (event: StoredEvent): void => { events.push(event); eventBytes += lineBytes(eventLine(event)); };
+
+      for (const call of input.calls) {
+        const write = hash(`call:${call.key}`);
+        const found = seen(write);
+        if (found !== undefined) { duplicates += 1; continue; }
+        const at = isKnown(call.endedAt) ? call.endedAt.value : isKnown(call.startedAt) ? call.startedAt.value : at0;
+        const number = seq;
+        seq += 1;
+        const prompt = textMark(call.prompt, number, at, 'prompt'), response = textMark(call.response, number, at, 'reply');
+        const model: Known<string> = isKnown(call.model) ? modelName(call.model.value) : call.model;
+        writes.set(write, number);
+        push({
+          kind: 'call', seq: number, write, at, model, tokens: call.tokens, startedAt: call.startedAt, endedAt: call.endedAt, firstOutputAt: call.firstOutputAt, outcome: call.outcome,
+          prompt: prompt.mark, response: response.mark, reasoningChars: call.reasoningChars, redactions: addCounts(prompt.counts, response.counts),
+        } satisfies CallEvent);
+      }
+      const ordinals = new Map<string, number>();
+      for (const tool of input.tools) {
+        const ordinal = (ordinals.get(tool.call ?? '') ?? 0) + 1;
+        ordinals.set(tool.call ?? '', ordinal);
+        const write = hash(`tool:${tool.call === null ? '' : `c:${tool.call}`}:${ordinal}`);
+        if (seen(write) !== undefined) { duplicates += 1; continue; }
+        const owner = tool.call === null ? undefined : seen(hash(`call:${tool.call}`));
+        // The sequence number of an event is its place in the file, counted from 1, so the owner is found by its place.
+        const callEvent = owner === undefined ? undefined : owner <= draft.events.length ? draft.events[owner - 1] : events[owner - 1 - draft.events.length];
+        const at = tool.at ?? (callEvent?.at ?? at0);
+        const number = seq;
+        seq += 1;
+        let counts = NO_REDACTIONS;
+        let name: string | null = null;
+        if (settings.toolDetail !== 'categories' && tool.name !== null) {
+          const named = toolName(tool.name);
+          const cleaned = named === null ? undefined : redact(named, { homes });
+          if (cleaned !== undefined && cleaned.total === 0) name = named;
+          else if (cleaned !== undefined) counts = addCounts(counts, cleaned.counts);
+        }
+        let inputMark: TextMark | null = null, outputMark: TextMark | null = null;
+        if (settings.toolDetail === 'full') {
+          const asInput = tool.input === null ? gap('not_in_feed') : known(tool.input), asOutput = tool.output === null ? gap('not_in_feed') : known(tool.output);
+          const a = textMark(asInput, number, at, 'tool_input'), b = textMark(asOutput, number, at, 'tool_output');
+          inputMark = isKnown(a.mark) ? a.mark.value : null;
+          outputMark = isKnown(b.mark) ? b.mark.value : null;
+          counts = addCounts(counts, addCounts(a.counts, b.counts));
+        }
+        writes.set(write, number);
+        push({ kind: 'tool', seq: number, write, at, call: owner ?? null, category: tool.category, name, input: inputMark, output: outputMark, redactions: counts } satisfies ToolEvent);
+      }
+      if (events.length === 0 && existing !== undefined && feeds.length === existing.feeds.length) return { ok: true, value: { trace: id, written: 0, duplicates, off: false } };
+
+      const projected: TraceState = { ...draft, feeds, eventBytes: draft.eventBytes + eventBytes, textBytes: draft.textBytes + textBytes };
+      const over = overCap(projected, draft.events.length + events.length, factBytesOf(projected), projected.textBytes, existing);
+      if (over !== undefined) return full(over);
+
+      // The write is whole: nothing above changed the store.
+      draft.feeds = feeds;
+      draft.events.push(...events);
+      draft.texts.push(...texts);
+      for (const [write, number] of writes) draft.writes.set(write, number);
+      draft.nextSeq = seq;
+      draft.nextTextSeq = textSeq;
+      draft.eventBytes += eventBytes;
+      draft.textBytes += textBytes;
+      traces.set(id, draft);
+      return { ok: true, value: { trace: id, written: events.length, duplicates, off: false } };
+    },
+  };
+
+  const readsFor = (allow: (engine: string) => boolean): ReadApi => createReads(traces, allow);
+  const everything = readsFor(() => true);
+
+  const setting = <K extends keyof Settings>(key: K, value: Settings[K]): void => { (settings as Settings)[key] = value; };
+  const flag = (value: unknown): value is boolean => typeof value === 'boolean';
+  const refuseSet = (reason: 'retention' | 'detail' | 'setting'): SetRefusal => ({ ok: false, code: 'GAUGE_TRACE_INVALID', reason });
+
+  function pointOf(request: unknown, keys: readonly string[]): Answer<{ trace: TraceState; call: number }> | { readonly ok: false; readonly code: 'GAUGE_TRACE_INVALID'; readonly reason: 'request' } {
+    const fields = plainRecord(request);
+    if (fields === undefined || !hasExactly(fields, keys)) return invalid('request');
+    const id = fields.get('trace'), call = fields.get('call');
+    if (!isTraceId(id)) return invalid('trace');
+    if (keys.includes('emoji') && !isEmoji(fields.get('emoji'))) return invalid('emoji');
+    if (!positive(call)) return invalid('call');
+    const trace = traces.get(id);
+    if (trace === undefined) return unknown();
+    if (trace.events[call - 1]?.kind !== 'call') return invalid('call');
+    return answer({ trace, call });
+  }
+
+  function change(request: unknown, keys: readonly string[], emoji: (fields: Map<string, unknown>) => string | null): Answer<Reacted> | StoreFull {
+    const point = pointOf(request, keys);
+    if (!point.ok) return point;
+    const { trace, call } = point.value;
+    const wanted = emoji(plainRecord(request) ?? new Map());
+    const latest = reactionsOf(trace).get(call);
+    if ((latest?.emoji ?? null) === wanted) return answer({ trace: trace.id, call, emoji: wanted, seq: latest?.seq ?? null, changed: false });
+    const seq = trace.nextSeq;
+    const event: ReactionEvent = { kind: 'reaction', seq, write: hash(`reaction:${trace.id}:${seq}`), at: now(), call, emoji: wanted };
+    const added = lineBytes(eventLine(event));
+    const projected = { ...trace, eventBytes: trace.eventBytes + added, pinned: trace.pinned || wanted !== null };
+    if (!trace.pinned && wanted !== null) {
+      if (keystones().length >= caps.keystones) return full('keystones');
+    }
+    const over = overCap(projected, trace.events.length + 1, factBytesOf(projected), trace.textBytes, trace);
+    if (over !== undefined) return full(over);
+    trace.events.push(event);
+    trace.writes.set(event.write, seq);
+    trace.nextSeq = seq + 1;
+    trace.eventBytes += added;
+    if (wanted !== null) trace.pinned = true;
+    return answer({ trace: trace.id, call, emoji: wanted, seq, changed: true });
+  }
+
+  const person: Person = {
+    ...everything,
+    settings: () => Object.freeze({ ...settings }),
+    status: () => {
+      const all = [...traces.values()];
+      return answer(Object.freeze({
+        ...settings, traces: all.length, runs: runCount(), keystones: keystones().length,
+        redactions: all.reduce((sum, trace) => sum + trace.events.reduce((inner, event) => inner + (event.kind === 'reaction' ? 0 : event.redactions.homePath + event.redactions.email + event.redactions.phone + event.redactions.token), 0), 0),
+        textDeletedTraces: all.filter(trace => trace.textDeleted).length,
+        bytes: all.reduce((sum, trace) => sum + factBytesOf(trace), 0), textBytes: all.reduce((sum, trace) => sum + trace.textBytes, 0),
+      }));
+    },
+    setEnabled: value => { if (!flag(value)) return refuseSet('setting'); setting('enabled', value); return { ok: true, value: { enabled: value } }; },
+    setRetention: value => { const checked = checkRetention(value); if (!checked.ok) return refuseSet('retention'); setting('retentionDays', checked.value); return { ok: true, value: { retentionDays: checked.value } }; },
+    setToolDetail: value => { if (!isToolDetail(value)) return refuseSet('detail'); setting('toolDetail', value); return { ok: true, value: { toolDetail: value } }; },
+    setCaptureText: value => { if (!flag(value)) return refuseSet('setting'); setting('captureText', value); return { ok: true, value: { captureText: value } }; },
+    react: request => change(request, ['trace', 'call', 'emoji'], fields => normalizeEmoji(fields.get('emoji') as string)),
+    removeReaction: request => change(request, ['trace', 'call'], () => null),
+    unpin: id => {
+      if (!isTraceId(id)) return invalid('trace');
+      const trace = traces.get(id);
+      if (trace === undefined) return unknown();
+      trace.pinned = false;
+      return answer({ trace: id, pinned: false as const });
+    },
+    deleteTrace: id => {
+      if (!isTraceId(id)) return invalid('trace');
+      if (!traces.delete(id)) return unknown();
+      return answer({ removed: 1 as const });
+    },
+    deleteText: id => {
+      let targets: TraceState[];
+      if (id === undefined) targets = [...traces.values()];
+      else {
+        if (!isTraceId(id)) return invalid('trace');
+        const trace = traces.get(id);
+        if (trace === undefined) return unknown();
+        targets = [trace];
+      }
+      let count = 0;
+      for (const trace of targets) {
+        if (trace.textDeleted) continue;
+        trace.textDeleted = true;
+        trace.texts.length = 0;
+        trace.textBytes = 0;
+        count += 1;
+      }
+      return answer({ traces: count });
+    },
+    clear: () => {
+      const removed = traces.size;
+      traces.clear();
+      return answer({ removed });
+    },
+    rawLines: id => {
+      if (!isTraceId(id)) return invalid('trace');
+      const trace = traces.get(id);
+      if (trace === undefined) return unknown();
+      return answer({ facts: Object.freeze([headerLine(trace), ...trace.events.map(eventLine)]), text: Object.freeze(trace.texts.map(textLine)) });
+    },
+  };
+
+  const gaugeSettings = () => ({ enabled: settings.enabled, retentionDays: settings.retentionDays });
+  return Object.freeze({
+    feed: Object.freeze(feed),
+    person: Object.freeze(person),
+    gauge: (access: GaugeAccess): GaugeTraces => createGaugeTraces(readsFor, gaugeSettings, access),
+    expire: () => expire(),
+  });
+}
+

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_PAGE, DEFAULT_RETENTION_DAYS, DEFAULT_TOOL_DETAIL, FEEDS, GAP_REASONS, MAX_EVENTS_PER_TRACE, MAX_GROUPS, MAX_KEYSTONES, MAX_KEYSTONE_BYTES, MAX_PAGE, MAX_RETENTION_DAYS, MAX_STORE_BYTES, MAX_TEXT_BYTES,
+  CAP_NAMES, DEFAULT_PAGE, DEFAULT_RETENTION_DAYS, INVALID_REASONS, MAX_TEXT_FILE_BYTES, DEFAULT_TOOL_DETAIL, FEEDS, GAP_REASONS, MAX_EVENTS_PER_TRACE, MAX_GROUPS, MAX_KEYSTONES, MAX_KEYSTONE_BYTES, MAX_PAGE, MAX_RETENTION_DAYS, MAX_STORE_BYTES, MAX_TEXT_BYTES,
   MAX_TRACES, MAX_TRACE_BYTES, MIN_RETENTION_DAYS, OUTCOMES, REACTION_MENU, ROUTES, TEXT_ROLES, TOOL_CATEGORIES, TOOL_DETAILS, checkRetention, isGapReason, isOutcome, isToolDetail,
 } from '../src/vocab.js';
 import { gap, known, isKnown } from '../src/known.js';
@@ -19,6 +19,7 @@ test('the limits are the numbers of the spec', () => {
   assert.equal(MAX_KEYSTONE_BYTES, 256 * 1024 * 1024);
   assert.equal(MAX_TEXT_BYTES, 256 * 1024);
   assert.deepEqual([DEFAULT_PAGE, MAX_PAGE], [50, 200]);
+  assert.equal(MAX_TEXT_FILE_BYTES, 64 * 1024 * 1024);
 });
 
 test('each closed set lists its words in a fixed order, and is frozen', () => {
@@ -30,7 +31,9 @@ test('each closed set lists its words in a fixed order, and is frozen', () => {
   assert.deepEqual([...FEEDS], ['engine-log', 'codex-stream', 'engine-adapter', 'command', 'relay', 'router']);
   assert.deepEqual([...ROUTES], ['A', 'B', 'C']);
   assert.deepEqual([...TEXT_ROLES], ['prompt', 'reply', 'tool_input', 'tool_output']);
-  for (const set of [TOOL_DETAILS, TOOL_CATEGORIES, OUTCOMES, GAP_REASONS, FEEDS, ROUTES, TEXT_ROLES, REACTION_MENU]) assert.equal(Object.isFrozen(set), true);
+  assert.deepEqual([...INVALID_REASONS], ['request', 'engine', 'harness', 'session', 'run', 'route', 'feeds', 'calls', 'tools', 'mismatch', 'query', 'cursor', 'limit', 'trace', 'call', 'emoji', 'retention', 'detail', 'setting']);
+  assert.deepEqual([...CAP_NAMES], ['traces', 'groups', 'trace_bytes', 'trace_events', 'text_bytes', 'store_bytes', 'keystones', 'keystone_bytes']);
+  for (const set of [INVALID_REASONS, CAP_NAMES, TOOL_DETAILS, TOOL_CATEGORIES, OUTCOMES, GAP_REASONS, FEEDS, ROUTES, TEXT_ROLES, REACTION_MENU]) assert.equal(Object.isFrozen(set), true);
 });
 
 test('a guard accepts the words of its set and nothing else', () => {
