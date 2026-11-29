@@ -69,7 +69,8 @@ function parseList(value: unknown, keys: readonly string[]): Parsed {
 
 function paged<T extends TraceSummary>(items: readonly T[], query: ListQuery): Page<T> {
   const sorted = sortSummaries(items);
-  const after = query.cursor === undefined ? sorted : sorted.filter(item => item.lastEventAt < query.cursor!.last || (item.lastEventAt === query.cursor!.last && item.trace > query.cursor!.trace));
+  const cursor = query.cursor;
+  const after = cursor === undefined ? sorted : sorted.filter(item => item.lastEventAt < cursor.last || (item.lastEventAt === cursor.last && item.trace > cursor.trace));
   const shown = after.slice(0, query.limit);
   const last = shown[shown.length - 1];
   return Object.freeze({ traces: Object.freeze(shown), next: after.length > query.limit && last !== undefined ? `${last.lastEventAt}:${last.trace}` : null });

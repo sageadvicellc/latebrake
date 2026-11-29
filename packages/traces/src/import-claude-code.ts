@@ -26,7 +26,8 @@ interface Group {
   readonly promptLost: boolean;
   readonly requestId: string | undefined;
   model: unknown;
-  usage: Obj | undefined;
+  /** The counts of the usage: for each key, the last good value that any line gave, or the last value when none was good. */
+  usage: Record<string, unknown> | undefined;
   stop: string | undefined;
   failed: boolean;
   texts: string[];
@@ -37,6 +38,28 @@ interface Group {
 }
 
 const textBlocks = (content: unknown): string[] => (Array.isArray(content) ? content.flatMap((block): string[] => (isObj(block) && own(block, 'type') === 'text' && typeof own(block, 'text') === 'string' ? [own(block, 'text') as string] : [])) : []);
+
+const USAGE_KEYS = ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'] as const;
+const isGoodCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+/** Merges the usage of one more line of a reply: a good count replaces the count before it, and a count that is missing or bad erases nothing that was good. */
+function mergeUsage(before: Record<string, unknown> | undefined, line: Obj): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...before };
+  for (const key of USAGE_KEYS) {
+    const value = own(line, key);
+    if (isGoodCount(value)) merged[key] = value;
+    else if (!isGoodCount(merged[key]) && value !== undefined) merged[key] = value;
+  }
+  return merged;
+}
+
+/** The later of two times. A time that is known beats a gap, and a bad time (`malformed`) beats a missing one. */
+function laterTime(before: Known<number>, next: Known<number>): Known<number> {
+  if (before.known && next.known) return next.value > before.value ? next : before;
+  if (before.known) return before;
+  if (next.known) return next;
+  return before.gap === 'malformed' ? before : next;
+}
 
 function resultText(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -97,12 +120,12 @@ export function importClaudeCode(text: string, options?: ImportOptions): ImportR
       const model = own(message, 'model');
       if (group.model === undefined && model !== undefined) group.model = model;
       const usage = obj(message, 'usage');
-      if (usage !== undefined) group.usage = usage;
+      if (usage !== undefined) group.usage = mergeUsage(group.usage, usage);
       const stop = str(message, 'stop_reason');
       if (stop !== undefined) group.stop = stop;
       if (own(record, 'isApiErrorMessage') === true) group.failed = true;
       const time = own(record, 'timestamp');
-      if (time !== undefined) group.lastTime = timeFrom(time, isoMs);
+      if (time !== undefined) group.lastTime = laterTime(group.lastTime, timeFrom(time, isoMs));
       const content = own(message, 'content');
       group.texts.push(...textBlocks(content));
       if (Array.isArray(content)) {

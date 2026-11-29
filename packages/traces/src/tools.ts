@@ -1,3 +1,4 @@
+import { redact } from './redact.js';
 import type { ToolCategory } from './vocab.js';
 
 /**
@@ -23,5 +24,5 @@ export function categoryOf(name: unknown): ToolCategory {
 }
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,127}$/;
-/** A tool name that may be kept: plain characters, 128 at most. Any other name is `null`, so a hostile name cannot carry text into a trace. */
-export const toolName = (name: unknown): string | null => (typeof name === 'string' && NAME.test(name) ? name : null);
+/** A tool name that may be kept: plain characters, 128 at most, and nothing that the redaction pass would change. Any other name is `null`, so a hostile name cannot carry text into a trace. */
+export const toolName = (name: unknown): string | null => (typeof name === 'string' && NAME.test(name) && redact(name).total === 0 ? name : null);

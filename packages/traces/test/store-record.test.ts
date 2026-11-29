@@ -163,8 +163,8 @@ test('tool calls are cut back to the setting: the category only by default, the 
   assert.deepEqual(names.text.map(line => line['role']), ['prompt', 'reply']);
   const full = byDetail('full');
   assert.deepEqual(full.text.map(line => [line['role'], line['text']]), [['prompt', 'hello'], ['reply', 'world'], ['tool_input', '{"file_path":"a.txt"}'], ['tool_output', 'text of a'], ['tool_input', 'in'], ['tool_output', 'out']]);
-  assert.deepEqual(full.facts[2]?.['input'], { bytes: 21, cut: false });
-  assert.deepEqual(full.facts[2]?.['output'], { bytes: 9, cut: false });
+  assert.deepEqual(full.facts[2]?.['input'], { known: true, value: { bytes: 21, cut: false } });
+  assert.deepEqual(full.facts[2]?.['output'], { known: true, value: { bytes: 9, cut: false } });
   assert.equal(categories.facts[2]?.['input'], null);
 });
 
@@ -203,7 +203,7 @@ test('the time of an event is the end of the call, then its start, then the cloc
 
 test('while tracing is off nothing is written, and the answer says so', () => {
   const { store } = made({ enabled: false });
-  assert.deepEqual(store.feed.record(input()), wrote({ trace: 't-session-1', written: 0, duplicates: 0, off: true }));
+  assert.deepEqual(store.feed.record(input()), wrote({ trace: null, off: true }));
   assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
   assert.equal(store.person.setEnabled(true).ok, true);
   assert.deepEqual(store.feed.record(input()), wrote({ trace: 't-session-1', written: 1, duplicates: 0, off: false }));
@@ -285,7 +285,8 @@ test('with text capture off no text of any role is written, not even the argumen
   const trace = recorded(store, { tools: [tool()] });
   const { facts, text } = lines(store, trace);
   assert.deepEqual(text, []);
-  assert.equal(facts[2]?.['input'], null);
+  assert.deepEqual(facts[2]?.['input'], { known: false, gap: 'text_off' });
+  assert.deepEqual(facts[2]?.['output'], { known: false, gap: 'text_off' });
   assert.equal(facts[2]?.['name'], 'Read');
 });
 
@@ -519,4 +520,36 @@ test('a refusal of a list names the place of the first item that is wrong', () =
   assert.deepEqual(store.feed.record({ ...input(), calls: [call('a', { endedAt: known(9e15) })] } as never), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'calls', index: 0 });
   assert.deepEqual(store.feed.record({ ...input(), calls: 'x' } as never), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'calls' });
   assert.deepEqual(store.feed.record({ ...input(), tools: Array.from({ length: 100_001 }, () => tool()) } as never), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'tools' });
+});
+
+test('at the detail full a tool call that has no input or no output in the feed says so, and a lower detail keeps no mark', () => {
+  const { store } = made({ toolDetail: 'full' });
+  const trace = recorded(store, { tools: [tool({ input: null, output: 'only output' })] });
+  const { facts } = lines(store, trace);
+  assert.deepEqual(facts[2]?.['input'], { known: false, gap: 'not_in_feed' });
+  assert.deepEqual(facts[2]?.['output'], { known: true, value: { bytes: 11, cut: false } });
+  const names = made({ toolDetail: 'names' });
+  const other = recorded(names.store, { tools: [tool()] });
+  assert.equal(lines(names.store, other).facts[2]?.['input'], null);
+});
+
+test('a second record with another route than the trace is refused as a mismatch, like another engine, harness, or run', () => {
+  const { store } = made();
+  recorded(store);
+  assert.deepEqual(store.feed.record(input({ route: 'B', calls: [call('c9')] })), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'mismatch' });
+  assert.equal(lines(store, 't-session-1').facts.length, 2);
+});
+
+test('a name of a cap that the store does not have, or that is a name every object has, is refused when the store is made', () => {
+  for (const name of ['toString', 'constructor', 'hasOwnProperty', '__proto__', 'nothing']) assert.throws(() => made({ caps: JSON.parse(`{"${name}": 5}`) as never }), TypeError, name);
+  assert.throws(() => made({ caps: { traces: 0 } }), TypeError);
+  assert.equal(made({ caps: { traces: 5 } }).store.person.settings().enabled, true);
+});
+
+test('the model name and the tool name that the redaction pass would change are dropped, in the store as in the importers', () => {
+  const { store } = made({ toolDetail: 'names' });
+  const trace = recorded(store, { calls: [call('c1', { model: known('local:/home/fixture-owner/m.gguf') }), call('c2', { model: known('me@example.invalid') })], tools: [tool({ name: 'mcp__me@example.invalid' }), tool({ call: 'c2', name: 'Read' })] });
+  const { facts } = lines(store, trace);
+  assert.deepEqual([facts[1]?.['model'], facts[2]?.['model']], [{ known: false, gap: 'malformed' }, { known: false, gap: 'malformed' }]);
+  assert.deepEqual([facts[3]?.['name'], facts[4]?.['name']], [null, 'Read']);
 });

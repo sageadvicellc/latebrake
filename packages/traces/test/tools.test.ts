@@ -23,3 +23,8 @@ test('a tool name is kept only when it is plain and short', () => {
   assert.equal(toolName('mcp__fixture_server__lookup'), 'mcp__fixture_server__lookup');
   for (const bad of ['', 'a b', 'a\nb', '‮evil', 'x'.repeat(129), '<script>', 5, null, undefined]) assert.equal(toolName(bad), null, JSON.stringify(bad));
 });
+
+test('a tool name that the redaction pass would change is dropped', () => {
+  for (const bad of ['mcp__me@example.invalid', 'tool:/home/fixture-owner/x', `sk-${'a'.repeat(24)}`]) assert.equal(toolName(bad), null, bad);
+  assert.equal(toolName('mcp__server__lookup'), 'mcp__server__lookup');
+});

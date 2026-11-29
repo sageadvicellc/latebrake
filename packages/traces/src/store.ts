@@ -66,7 +66,7 @@ export type StoreFull = { readonly ok: false; readonly code: 'GAUGE_TRACE_STORE_
 const full = (reason: CapName): StoreFull => ({ ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason });
 
 export interface Recorded {
-  /** The id of the trace, or `null` when tracing is off and the record names no session. */
+  /** The id of the trace, or `null` when tracing is off: nothing was written, so there is no trace to name. */
   readonly trace: string | null;
   /** How many events were written. */
   readonly written: number;
@@ -156,7 +156,7 @@ const positive = (value: unknown): value is number => typeof value === 'number' 
 function readCaps(given: Partial<Caps> | undefined): Caps {
   const caps: Record<string, number> = { ...DEFAULT_CAPS };
   for (const [name, value] of Object.entries(given ?? {})) {
-    if (!(name in DEFAULT_CAPS) || !positive(value)) throw new TypeError(`traces: the cap ${name} is a whole number of 1 or more`);
+    if (!Object.hasOwn(DEFAULT_CAPS, name) || !positive(value)) throw new TypeError(`traces: the cap ${name} is a whole number of 1 or more`);
     caps[name] = value;
   }
   return Object.freeze(caps) as unknown as Caps;
@@ -245,15 +245,14 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
   const feed = {
     record(raw: RecordInput): RecordAnswer {
       if (!settings.enabled) {
-        const session = plainRecord(raw)?.get('session');
-        return { ok: true, value: { trace: typeof session === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(session) ? `t-${session}` : null, written: 0, duplicates: 0, updated: 0, conflicting: 0, skippedDeleted: 0, off: true } };
+        return { ok: true, value: { trace: null, written: 0, duplicates: 0, updated: 0, conflicting: 0, skippedDeleted: 0, off: true } };
       }
       const checked = checkRecord(raw);
       if (!checked.ok) return checked;
       const input = checked.value;
       const id = `t-${input.session}`;
       const existing = traces.get(id);
-      if (existing !== undefined && (existing.engine !== input.engine || existing.harness !== input.harness || existing.run !== input.run)) return { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'mismatch' };
+      if (existing !== undefined && (existing.engine !== input.engine || existing.harness !== input.harness || existing.run !== input.run || existing.route !== input.route)) return { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'mismatch' };
       if (existing === undefined) {
         if (traces.size >= caps.traces) return full('traces');
         if (!runs.has(input.run) && runs.size >= caps.groups) return full('groups');
@@ -407,12 +406,12 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
           if (cleaned !== undefined && cleaned.total === 0) name = named;
           else if (cleaned !== undefined) counts = addCounts(counts, cleaned.counts);
         }
-        let inputMark: TextMark | null = null, outputMark: TextMark | null = null;
+        let inputMark: Known<TextMark> | null = null, outputMark: Known<TextMark> | null = null;
         if (settings.toolDetail === 'full') {
           const asInput = tool.input === null ? gap('not_in_feed') : known(tool.input), asOutput = tool.output === null ? gap('not_in_feed') : known(tool.output);
           const a = textMark(asInput, number, at, 'tool_input'), b = textMark(asOutput, number, at, 'tool_output');
-          inputMark = isKnown(a.mark) ? a.mark.value : null;
-          outputMark = isKnown(b.mark) ? b.mark.value : null;
+          inputMark = a.mark;
+          outputMark = b.mark;
           counts = addCounts(counts, addCounts(a.counts, b.counts));
         }
         writes.set(write, number);
@@ -477,7 +476,16 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
     const { trace, call } = point.value;
     const wanted = emoji(plainRecord(request) ?? new Map());
     const latest = reactionsOf(trace).get(call);
-    if ((latest?.emoji ?? null) === wanted) return answer({ trace: trace.id, call, emoji: wanted, seq: latest?.seq ?? null, changed: false });
+    if ((latest?.emoji ?? null) === wanted) {
+      // The same emoji after an unpin pins the trace again, and writes no event.
+      if (wanted !== null && !trace.pinned) {
+        if (keystones().length >= caps.keystones) return full('keystones');
+        const room = overCap({ ...trace, pinned: true }, trace.events.length, factBytesOf(trace), trace.textBytes, trace);
+        if (room.over !== undefined) return full(room.over);
+        trace.pinned = true;
+      }
+      return answer({ trace: trace.id, call, emoji: wanted, seq: latest?.seq ?? null, changed: false });
+    }
     const seq = trace.nextSeq;
     const event: ReactionEvent = { kind: 'reaction', seq, write: hash(`reaction:${trace.id}:${seq}`), at: now(), call, emoji: wanted };
     const added = lineBytes(eventLine(event));

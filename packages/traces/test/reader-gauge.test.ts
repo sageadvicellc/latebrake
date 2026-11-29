@@ -206,10 +206,10 @@ test('a Gauge that tries to change what it was given is stopped, and the next re
   recorded(store, { session: 'cc-1', tools: [{ call: 'c1', category: 'read', name: 'Read', input: 'in', output: 'out', at: null }] });
   const gauge = store.gauge(access({ facts: ['claude-code'] }));
   const before = JSON.stringify(value(store.person.readTrace('t-cc-1')));
-  const view = value(gauge.readTrace('t-cc-1')) as unknown as { calls: { prompt: { value: { bytes: number } }; tools: { input: { bytes: number } }[]; tokens: { input: { value: number } }; redactions: { email: number } }[]; totals: { output: { value: number } } };
+  const view = value(gauge.readTrace('t-cc-1')) as unknown as { calls: { prompt: { value: { bytes: number } }; tools: { input: { value: { bytes: number } } }[]; tokens: { input: { value: number } }; redactions: { email: number } }[]; totals: { output: { value: number } } };
   const attempts: (() => void)[] = [
     () => { view.calls[0]!.prompt.value.bytes = 9999; },
-    () => { view.calls[0]!.tools[0]!.input.bytes = 9999; },
+    () => { view.calls[0]!.tools[0]!.input.value.bytes = 9999; },
     () => { view.calls[0]!.tokens.input.value = 9999; },
     () => { view.calls[0]!.redactions.email = 9999; },
     () => { view.totals.output.value = 9999; },

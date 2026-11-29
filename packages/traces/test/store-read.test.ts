@@ -85,7 +85,7 @@ test('a tool call is read with its category, its name at the detail names, and i
   const { store } = made({ toolDetail: 'full' });
   const trace = recorded(store, { tools: [tool()] });
   const view = value(store.person.readTrace(trace));
-  assert.deepEqual(view.calls[0]?.tools, [{ event: 2, call: 1, category: 'read', name: 'Read', input: { bytes: 21, cut: false }, output: { bytes: 9, cut: false }, at: START + 2000, redactions: { homePath: 0, email: 0, phone: 0, token: 0 } }]);
+  assert.deepEqual(view.calls[0]?.tools, [{ event: 2, call: 1, category: 'read', name: 'Read', input: known({ bytes: 21, cut: false }), output: known({ bytes: 9, cut: false }), at: START + 2000, redactions: { homePath: 0, email: 0, phone: 0, token: 0 } }]);
   assert.deepEqual(view.tools.length, 1);
   const text = value(store.person.readText(trace, {}));
   assert.deepEqual(text.texts.filter(item => item.role.startsWith('tool')).map(item => [item.event, item.call, item.role]), [[2, 1, 'tool_input'], [2, 1, 'tool_output']]);

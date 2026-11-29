@@ -39,8 +39,9 @@ export interface ToolEvent {
   readonly call: number | null;
   readonly category: ToolCategory;
   readonly name: string | null;
-  readonly input: TextMark | null;
-  readonly output: TextMark | null;
+  /** At the detail `full`, the mark of the text, or the gap that says why there is none. At a lower detail, `null`: the text is not kept. */
+  readonly input: Known<TextMark> | null;
+  readonly output: Known<TextMark> | null;
   readonly redactions: RedactionCounts;
 }
 

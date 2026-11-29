@@ -333,3 +333,25 @@ test('a second feed that joins a trace and brings no new call leaves the age of 
   time.set(START + 31 * DAY);
   assert.deepEqual(store.expire(), { removed: 1 });
 });
+
+test('the same emoji after an unpin pins the trace again, and writes no new event', () => {
+  const { store } = made();
+  const trace = recorded(store);
+  value(store.person.react({ trace, call: 1, emoji: GOOD }));
+  value(store.person.unpin(trace));
+  const again = value(store.person.react({ trace, call: 1, emoji: GOOD }));
+  assert.equal(again.changed, false);
+  assert.equal(value(store.person.readTrace(trace)).pinned, true);
+  assert.equal(value(store.person.rawLines(trace)).facts.length, 3, 'the header, the call, and the one reaction');
+  assert.deepEqual(store.expire(), { removed: 0 });
+});
+
+test('the same emoji after an unpin is refused when the keystone cap is full, and the trace stays unpinned', () => {
+  const { store } = made({ caps: { keystones: 1 } });
+  const a = recorded(store, { session: 'sa' }), b = recorded(store, { session: 'sb' });
+  value(store.person.react({ trace: a, call: 1, emoji: GOOD }));
+  value(store.person.unpin(a));
+  value(store.person.react({ trace: b, call: 1, emoji: GOOD }));
+  assert.deepEqual(store.person.react({ trace: a, call: 1, emoji: GOOD }), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'keystones' });
+  assert.equal(value(store.person.readTrace(a)).pinned, false);
+});

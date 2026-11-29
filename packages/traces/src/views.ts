@@ -19,8 +19,8 @@ export interface ToolView {
   readonly call: number | null;
   readonly category: ToolCategory;
   readonly name: string | null;
-  readonly input: TextMark | null;
-  readonly output: TextMark | null;
+  readonly input: Known<TextMark> | null;
+  readonly output: Known<TextMark> | null;
   readonly at: number;
   readonly redactions: RedactionCounts;
 }
@@ -176,7 +176,7 @@ const maskText = (trace: TraceState, mark: Known<TextMark>): Known<TextMark> => 
 function toolView(trace: TraceState, event: ToolEvent): ToolView {
   return Object.freeze({
     event: event.seq, call: event.call, category: event.category, name: event.name,
-    input: trace.textDeleted ? null : event.input, output: trace.textDeleted ? null : event.output, at: event.at, redactions: event.redactions,
+    input: event.input === null ? null : maskText(trace, event.input), output: event.output === null ? null : maskText(trace, event.output), at: event.at, redactions: event.redactions,
   });
 }
 

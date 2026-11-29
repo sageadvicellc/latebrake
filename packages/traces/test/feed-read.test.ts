@@ -92,3 +92,8 @@ test('a time is kept only inside the range of the store: from 0 to the last mome
   assert.equal(epochMs(253_402_300_799_999), 253_402_300_799_999);
   for (const bad of [253_402_300_800_000, 9e15, Number.MAX_SAFE_INTEGER]) assert.equal(epochMs(bad), undefined, String(bad));
 });
+
+test('a model name that the redaction pass would change is malformed: an email, a home path, a token', () => {
+  for (const bad of ['me@example.invalid', 'local:/home/fixture-owner/m.gguf', 'C:\\Users\\fixture-owner\\m']) assert.deepEqual(modelName(bad), gap('malformed'), bad);
+  assert.deepEqual(modelName('local/gpt-oss-20b'), known('local/gpt-oss-20b'));
+});

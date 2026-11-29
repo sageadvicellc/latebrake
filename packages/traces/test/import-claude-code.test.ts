@@ -228,3 +228,30 @@ test('a helper call with no prompt of its own has a gap, and never the prompt of
   assert.ok(result.ok);
   assert.deepEqual(result.calls[0]?.prompt, gap('not_in_feed'));
 });
+
+test('a reply over several lines keeps the last good value of each count, and the latest end time of any line, and a bad later line erases nothing', () => {
+  const part = (time: string, usage: unknown, content: object[] = [{ type: 'text', text: 'x' }]) => line({ type: 'assistant', requestId: 'r', timestamp: time, message: { id: 'm1', model: 'claude-haiku-5-5', content, ...(usage === undefined ? {} : { usage }) } });
+  const text = [
+    user('prompt'),
+    part('2026-11-20T10:00:09.000Z', { input_tokens: 50, output_tokens: 10, cache_read_input_tokens: 7 }),
+    part('2026-11-20T10:00:06.000Z', { input_tokens: null, output_tokens: 'bad', cache_read_input_tokens: 8 }),
+    part('not a time', undefined),
+    part('2026-11-20T10:00:07.000Z', { output_tokens: 25 }),
+  ].join('\n');
+  const result = importClaudeCode(text);
+  assert.ok(result.ok);
+  const [first] = result.calls;
+  assert.deepEqual(first?.tokens.input, known(50));
+  assert.deepEqual(first?.tokens.output, known(25));
+  assert.deepEqual(first?.tokens.cacheRead, known(8));
+  assert.deepEqual(first?.tokens.cacheWrite, gap('not_reported'));
+  assert.deepEqual(first?.endedAt, known(Date.parse('2026-11-20T10:00:09.000Z')));
+});
+
+test('a count that was never good keeps the reason of the last value: malformed for a bad one, not reported for none', () => {
+  const part = (usage: unknown) => line({ type: 'assistant', requestId: 'r', timestamp: '2026-11-20T10:00:09.000Z', message: { id: 'm1', model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'x' }], usage } });
+  const result = importClaudeCode([user('p'), part({ input_tokens: 'bad' }), part({ input_tokens: -4 })].join('\n'));
+  assert.ok(result.ok);
+  assert.deepEqual(result.calls[0]?.tokens.input, gap('malformed'));
+  assert.deepEqual(result.calls[0]?.tokens.output, gap('not_reported'));
+});
