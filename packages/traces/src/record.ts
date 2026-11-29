@@ -21,6 +21,10 @@ export interface RecordInput {
   readonly feeds: readonly Feed[];
   readonly calls: readonly CallInput[];
   readonly tools: readonly ToolInput[];
+  /** What the importer dropped: the lines it could not read, and the calls and tool calls it left out. A trace holds the largest value that any record gave. */
+  readonly skippedLines: number;
+  readonly truncatedCalls: number;
+  readonly truncatedTools: number;
 }
 
 export type RecordRefusal =
@@ -97,7 +101,7 @@ function readTool(value: unknown): ToolInput | undefined {
   return Object.freeze({ call, category, name, input, output, at });
 }
 
-const RECORD_KEYS = ['engine', 'harness', 'session', 'run', 'route', 'feeds', 'calls', 'tools'] as const;
+const RECORD_KEYS = ['engine', 'harness', 'session', 'run', 'route', 'feeds', 'calls', 'tools', 'skippedLines', 'truncatedCalls', 'truncatedTools'] as const;
 
 /** Checks a record. The order of the first refusal: the shape, the ids, the secret scan of the ids, the route, the feeds, the calls, the tool calls. */
 export function checkRecord(value: unknown): { readonly ok: true; readonly value: RecordInput } | RecordRefusal {
@@ -112,6 +116,8 @@ export function checkRecord(value: unknown): { readonly ok: true; readonly value
     if (looksLikeSecret(id)) return { ok: false, code: 'GAUGE_TRACE_SECRET_FOUND', reason: field };
   }
   if (!isRoute(route)) return invalid('route');
+  const skippedLines = fields.get('skippedLines'), truncatedCalls = fields.get('truncatedCalls'), truncatedTools = fields.get('truncatedTools');
+  if (!isCount(skippedLines) || !isCount(truncatedCalls) || !isCount(truncatedTools)) return invalid('request');
   const feedList = readList(fields.get('feeds'), FEEDS.length);
   if (feedList === undefined || feedList.length === 0 || !feedList.every(isFeed) || new Set(feedList).size !== feedList.length) return invalid('feeds');
   const callList = readList(fields.get('calls'), MAX_CALLS_PER_RECORD);
@@ -130,5 +136,5 @@ export function checkRecord(value: unknown): { readonly ok: true; readonly value
     if (tool === undefined) return invalid('tools');
     tools.push(tool);
   }
-  return { ok: true, value: Object.freeze({ engine, harness, session, run, route, feeds: Object.freeze([...(feedList as Feed[])]), calls: Object.freeze(calls), tools: Object.freeze(tools) }) };
+  return { ok: true, value: Object.freeze({ engine, harness, session, run, route, feeds: Object.freeze([...(feedList as Feed[])]), calls: Object.freeze(calls), tools: Object.freeze(tools), skippedLines, truncatedCalls, truncatedTools }) };
 }

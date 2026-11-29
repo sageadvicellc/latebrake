@@ -1,6 +1,6 @@
 import { gap, known, type Known } from './known.js';
 import { looksLikeSecret } from '../../gauge-manifest/src/secrets.js';
-import { MAX_CALLS_PER_RECORD, isToolDetail, type ToolDetail } from './vocab.js';
+import { MAX_CALLS_PER_RECORD, MAX_TOOLS_PER_RECORD, isToolDetail, type ToolDetail } from './vocab.js';
 import type { ImportOptions } from './feed.js';
 
 /**
@@ -15,6 +15,9 @@ export const MAX_LINE_CHARS = 4 * 1024 * 1024;
 export const MAX_IMPORT_LINES = 2_000_000;
 
 export type Obj = Readonly<Record<string, unknown>>;
+
+/** The place in a list of records of a line that was over the line cap and was not read. An importer that sees it knows that text before or after it may be lost. */
+export const LOST_LINE: Obj = Object.freeze({ lost: true });
 
 export const isObj = (value: unknown): value is Obj => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -39,7 +42,7 @@ export function jsonLines(text: string): { readonly records: Obj[]; readonly mal
     if (line.trim() === '') continue;
     read += 1;
     if (read > MAX_IMPORT_LINES) { malformed += 1; continue; }
-    if (line.length > MAX_LINE_CHARS) { malformed += 1; continue; }
+    if (line.length > MAX_LINE_CHARS) { malformed += 1; records.push(LOST_LINE); continue; }
     try {
       const value: unknown = JSON.parse(line);
       if (isObj(value)) records.push(value); else malformed += 1;
@@ -102,7 +105,14 @@ export function readOptions(options: ImportOptions | undefined): { readonly tool
   return { toolDetail: isToolDetail(detail) ? detail : 'categories', captureText: capture !== false };
 }
 
-/** Keeps at most the cap, and says whether anything was left out. */
-export function capped<T>(items: readonly T[]): { readonly items: readonly T[]; readonly capped: boolean } {
-  return items.length > MAX_CALLS_PER_RECORD ? { items: items.slice(0, MAX_CALLS_PER_RECORD), capped: true } : { items, capped: false };
+/**
+ * Keeps a record within its limits and says what was left out. A record holds at most `MAX_CALLS_PER_RECORD` calls and `MAX_TOOLS_PER_RECORD` tool calls. The newest are kept, since the end of a log is the part that a reader
+ * of a running session wants. The tool calls of a call that was left out go with it.
+ */
+export function limitRecord<C extends { readonly key: string }, T extends { readonly call: string | null }>(calls: readonly C[], tools: readonly T[]): { readonly calls: readonly C[]; readonly tools: readonly T[]; readonly truncatedCalls: number; readonly truncatedTools: number } {
+  const keptCalls = calls.length > MAX_CALLS_PER_RECORD ? calls.slice(calls.length - MAX_CALLS_PER_RECORD) : calls;
+  const keys = new Set(keptCalls.map(call => call.key));
+  const owned = keptCalls === calls ? tools : tools.filter(tool => tool.call === null || keys.has(tool.call));
+  const keptTools = owned.length > MAX_TOOLS_PER_RECORD ? owned.slice(owned.length - MAX_TOOLS_PER_RECORD) : owned;
+  return { calls: keptCalls, tools: keptTools, truncatedCalls: calls.length - keptCalls.length, truncatedTools: tools.length - keptTools.length };
 }

@@ -22,7 +22,7 @@ function through(engine: keyof typeof FEEDS, options: ImportOptions = {}, store?
   const target = store ?? made({ toolDetail: options.toolDetail ?? 'categories' }).store;
   const imported = FEEDS[engine](options);
   assert.ok(imported.ok);
-  const done = target.feed.record({ engine, harness: 'plain-harness', session: `${engine}-session`, run: 'run-1', route: 'A', feeds: imported.feeds, calls: imported.calls, tools: imported.tools });
+  const done = target.feed.record({ engine, harness: 'plain-harness', session: `${engine}-session`, run: 'run-1', route: 'A', feeds: imported.feeds, calls: imported.calls, tools: imported.tools, skippedLines: imported.malformed, truncatedCalls: imported.truncatedCalls, truncatedTools: imported.truncatedTools });
   assert.ok(done.ok, JSON.stringify(done));
   assert.ok(done.value.trace !== null);
   return { store: target, trace: done.value.trace, imported };
@@ -126,9 +126,18 @@ test('importing the same log again writes nothing new, so a repeat import is saf
     const first = through(engine);
     const imported = FEEDS[engine]({});
     assert.ok(imported.ok);
-    const again = first.store.feed.record({ engine, harness: 'plain-harness', session: `${engine}-session`, run: 'run-1', route: 'A', feeds: imported.feeds, calls: imported.calls, tools: imported.tools });
+    const again = first.store.feed.record({ engine, harness: 'plain-harness', session: `${engine}-session`, run: 'run-1', route: 'A', feeds: imported.feeds, calls: imported.calls, tools: imported.tools, skippedLines: imported.malformed, truncatedCalls: imported.truncatedCalls, truncatedTools: imported.truncatedTools });
     assert.ok(again.ok);
     assert.equal(again.value.written, 0, engine);
     assert.ok(again.value.duplicates > 0, engine);
   }
+});
+
+test('claude-code: the lines that could not be read are in the header and in the summary, so a reader sees that data was dropped', () => {
+  const { store, trace } = through('claude-code');
+  const summary = read(store.person.readTrace(trace));
+  assert.deepEqual([summary.skippedLines, summary.truncatedCalls, summary.truncatedTools], [2, 0, 0]);
+  const header = JSON.parse(read(store.person.rawLines(trace)).facts[0] ?? '') as Record<string, unknown>;
+  assert.deepEqual([header['skippedLines'], header['truncatedCalls'], header['truncatedTools']], [2, 0, 0]);
+  assert.equal(read(store.person.listTraces({})).traces[0]?.skippedLines, 2);
 });

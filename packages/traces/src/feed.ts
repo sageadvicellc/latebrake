@@ -48,9 +48,10 @@ export type ImportResult =
     readonly feeds: readonly Feed[];
     readonly calls: readonly CallInput[];
     readonly tools: readonly ToolInput[];
-    /** The lines that could not be read: not JSON, not a record, or over the line cap. */
+    /** The lines that could not be read: not JSON, not a record, or over the line cap (and, for Codex, the lines of the stream as well). */
     readonly malformed: number;
-    /** True when the log held more calls than a record may hold, so the rest were left out. */
-    readonly capped: boolean;
+    /** How many calls, and how many tool calls, were left out because the log held more than a record may hold. The newest are kept. */
+    readonly truncatedCalls: number;
+    readonly truncatedTools: number;
   }
   | { readonly ok: false; readonly reason: 'request' | 'too_large' };

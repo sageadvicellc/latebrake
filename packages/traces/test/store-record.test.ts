@@ -16,7 +16,7 @@ test('a record writes one trace for the session, named by the session, with the 
   const result = store.feed.record(input({ feeds: ['engine-log', 'codex-stream'] }));
   assert.deepEqual(result, wrote({ trace: 't-session-1', written: 1, duplicates: 0, off: false }));
   const { facts } = lines(store, 't-session-1');
-  assert.deepEqual(facts[0], { format: 'bowerloom/trace/v1', id: 't-session-1', engine: 'claude-code', harness: 'plain-harness', session: 'session-1', run: 'run-1', route: 'A', feeds: ['engine-log', 'codex-stream'], createdAt: Date.parse('2026-11-25T00:00:00.000Z') });
+  assert.deepEqual(facts[0], { format: 'bowerloom/trace/v1', id: 't-session-1', engine: 'claude-code', harness: 'plain-harness', session: 'session-1', run: 'run-1', route: 'A', feeds: ['engine-log', 'codex-stream'], skippedLines: 0, truncatedCalls: 0, truncatedTools: 0, createdAt: Date.parse('2026-11-25T00:00:00.000Z') });
 });
 
 test('a call is one event with its facts, and its text is in the text file and nowhere in the facts', () => {
@@ -487,4 +487,26 @@ test('the optional fields follow the same rule: the first output time and the le
   assert.deepEqual(store.feed.record(input({ calls: [call('c1', { firstOutputAt: START + 1600, reasoningChars: 40 })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
   assert.deepEqual(store.feed.record(input({ calls: [call('c1', { firstOutputAt: START + 1500, reasoningChars: 41 })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
   assert.deepEqual(store.feed.record(input({ calls: [call('c1', { firstOutputAt: null, reasoningChars: null })] })), wrote({ trace: 't-session-1', duplicates: 1 }));
+});
+
+test('what an importer dropped is in the header, grows to the largest value that a record gave, and is never summed twice', () => {
+  const { store } = made();
+  const trace = recorded(store, { skippedLines: 3, truncatedCalls: 2, truncatedTools: 1 });
+  store.feed.record(input({ skippedLines: 3, truncatedCalls: 2, truncatedTools: 1 }));
+  store.feed.record(input({ skippedLines: 1, truncatedCalls: 5, truncatedTools: 0 }));
+  const header = JSON.parse(lines(store, trace).facts[0] ? JSON.stringify(lines(store, trace).facts[0]) : '{}') as Record<string, unknown>;
+  assert.deepEqual([header['skippedLines'], header['truncatedCalls'], header['truncatedTools']], [3, 5, 1]);
+  const view = store.person.readTrace(trace);
+  assert.ok(view.ok);
+  assert.deepEqual([view.value.skippedLines, view.value.truncatedCalls, view.value.truncatedTools], [3, 5, 1]);
+});
+
+test('the counts of a record are whole numbers, and a record without them is refused', () => {
+  const { store } = made();
+  for (const over of [{ skippedLines: -1 }, { truncatedCalls: 1.5 }, { truncatedTools: '1' }, { skippedLines: Number.NaN }]) {
+    assert.deepEqual(store.feed.record({ ...input(), ...over } as never), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'request' }, JSON.stringify(over));
+  }
+  const bare = { ...input() } as Record<string, unknown>;
+  delete bare['skippedLines'];
+  assert.deepEqual(store.feed.record(bare as never), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'request' });
 });

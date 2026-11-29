@@ -1,6 +1,6 @@
 import { gap, known, type Known } from './known.js';
 import type { CallInput, ImportOptions, ImportResult, ToolInput } from './feed.js';
-import { capped, checkLog, count, epochMs, isObj, jsonRecord, list, modelName, obj, own, readOptions, str, type Obj } from './feed-read.js';
+import { checkLog, count, epochMs, isObj, jsonRecord, limitRecord, list, modelName, obj, own, readOptions, str, type Obj } from './feed-read.js';
 import { categoryOf, toolName } from './tools.js';
 import type { Outcome } from './vocab.js';
 
@@ -45,7 +45,7 @@ export function importOpenCode(text: string, options?: ImportOptions): ImportRes
   if (!log.ok) return log;
   const { toolDetail, captureText } = readOptions(options);
   const document = jsonRecord(log.text);
-  if (document === undefined) return { ok: true, feeds: ['engine-log'], calls: [], tools: [], malformed: log.text.trim() === '' ? 0 : 1, capped: false };
+  if (document === undefined) return { ok: true, feeds: ['engine-log'], calls: [], tools: [], malformed: log.text.trim() === '' ? 0 : 1, truncatedCalls: 0, truncatedTools: 0 };
   const sessionModel = own(obj(obj(document, 'info'), 'model'), 'id');
   const messages = list(document, 'messages') ?? [];
   let malformed = 0;
@@ -105,7 +105,6 @@ export function importOpenCode(text: string, options?: ImportOptions): ImportRes
       });
     }
   }
-  const kept = capped(calls);
-  const keys = new Set(kept.items.map(call => call.key));
-  return { ok: true, feeds: ['engine-log'], calls: kept.items, tools: kept.capped ? tools.filter(tool => tool.call !== null && keys.has(tool.call)) : tools, malformed, capped: kept.capped };
+  const kept = limitRecord(calls, tools);
+  return { ok: true, feeds: ['engine-log'], calls: kept.calls, tools: kept.tools, malformed, truncatedCalls: kept.truncatedCalls, truncatedTools: kept.truncatedTools };
 }

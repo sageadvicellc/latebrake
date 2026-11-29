@@ -65,6 +65,10 @@ export interface TraceSummary {
   /** How many model calls the trace holds. */
   readonly callCount: number;
   readonly pinned: boolean;
+  /** What the importers dropped, so a reader sees that the trace is not whole: the lines that could not be read, and the calls and tool calls that a record could not hold. */
+  readonly skippedLines: number;
+  readonly truncatedCalls: number;
+  readonly truncatedTools: number;
   readonly reactedCalls: number;
   /** How many parts of the stored strings were redacted, in all. */
   readonly redactions: number;
@@ -156,7 +160,7 @@ export function summaryOf(trace: TraceState): TraceSummary {
   return Object.freeze({
     trace: trace.id, engine: trace.engine, harness: trace.harness, session: trace.session, run: trace.run, route: trace.route, feeds: Object.freeze([...trace.feeds]),
     firstEventAt: trace.events.length === 0 ? trace.createdAt : first, lastEventAt: trace.events.length === 0 ? trace.createdAt : last,
-    writtenAt: trace.writtenAt, callCount: trace.events.filter(isCall).length, pinned: trace.pinned, reactedCalls: reacted, redactions: redactionsOf(trace),
+    writtenAt: trace.writtenAt, callCount: trace.events.filter(isCall).length, pinned: trace.pinned, skippedLines: trace.skippedLines, truncatedCalls: trace.truncatedCalls, truncatedTools: trace.truncatedTools, reactedCalls: reacted, redactions: redactionsOf(trace),
   });
 }
 

@@ -1,6 +1,6 @@
 import { gap, known, type Known } from './known.js';
 import type { CallInput, ImportOptions, ImportResult, ToolInput } from './feed.js';
-import { capped, checkLog, count, isObj, isoMs, jsonLines, modelName, obj, own, readOptions, str, timeFrom, type Obj } from './feed-read.js';
+import { LOST_LINE, checkLog, count, isObj, isoMs, jsonLines, limitRecord, modelName, obj, own, readOptions, str, timeFrom, type Obj } from './feed-read.js';
 import { categoryOf, toolName } from './tools.js';
 import type { Outcome } from './vocab.js';
 
@@ -22,6 +22,8 @@ const STOPS: ReadonlyMap<string, Outcome> = new Map<string, Outcome>([
 interface Group {
   readonly id: string;
   readonly prompt: string | null;
+  /** True when a line was lost to the line cap before this call and no prompt of the person has been read since, so its prompt may be another one. */
+  readonly promptLost: boolean;
   readonly requestId: string | undefined;
   model: unknown;
   usage: Obj | undefined;
@@ -30,6 +32,8 @@ interface Group {
   texts: string[];
   tools: { id: string | undefined; name: unknown; input: unknown; at: number | undefined }[];
   lastTime: Known<number>;
+  /** True when a line was lost to the line cap after this call began and before the next prompt: the line may have held the rest of its reply. */
+  textLost: boolean;
 }
 
 const textBlocks = (content: unknown): string[] => (Array.isArray(content) ? content.flatMap((block): string[] => (isObj(block) && own(block, 'type') === 'text' && typeof own(block, 'text') === 'string' ? [own(block, 'text') as string] : [])) : []);
@@ -49,8 +53,14 @@ export function importClaudeCode(text: string, options?: ImportOptions): ImportR
   const groups = new Map<string, Group>();
   const results = new Map<string, string>();
   let prompt: string | null = null;
+  let promptLost = false, lastGroup: Group | undefined;
 
   for (const record of records) {
+    if (record === LOST_LINE) {
+      promptLost = true;
+      if (lastGroup !== undefined) lastGroup.textLost = true;
+      continue;
+    }
     const type = str(record, 'type');
     if (type === 'api-request') {
       const requestId = str(record, 'requestId'), time = isoMs(own(record, 'timestamp'));
@@ -58,10 +68,10 @@ export function importClaudeCode(text: string, options?: ImportOptions): ImportR
     } else if (type === 'user') {
       if (own(record, 'isMeta') === true) continue;
       const content = own(obj(record, 'message'), 'content');
-      if (typeof content === 'string') prompt = content;
+      if (typeof content === 'string') { prompt = content; promptLost = false; }
       else if (Array.isArray(content)) {
         const texts = textBlocks(content);
-        if (texts.length > 0) prompt = texts.join('\n');
+        if (texts.length > 0) { prompt = texts.join('\n'); promptLost = false; }
         if (toolDetail === 'full') {
           for (const block of content) {
             if (!isObj(block) || own(block, 'type') !== 'tool_result') continue;
@@ -76,9 +86,10 @@ export function importClaudeCode(text: string, options?: ImportOptions): ImportR
       if (id === undefined) { malformed += 1; continue; }
       let group = groups.get(id);
       if (group === undefined) {
-        group = { id, prompt, requestId: str(record, 'requestId'), model: undefined, usage: undefined, stop: undefined, failed: false, texts: [], tools: [], lastTime: gap('not_in_feed') };
+        group = { id, prompt, promptLost, requestId: str(record, 'requestId'), model: undefined, usage: undefined, stop: undefined, failed: false, texts: [], tools: [], lastTime: gap('not_in_feed'), textLost: false };
         groups.set(id, group);
       }
+      lastGroup = group;
       const model = own(message, 'model');
       if (group.model === undefined && model !== undefined) group.model = model;
       const usage = obj(message, 'usage');
@@ -119,8 +130,8 @@ export function importClaudeCode(text: string, options?: ImportOptions): ImportR
       endedAt: group.lastTime,
       firstOutputAt: null,
       outcome,
-      prompt: !captureText ? gap('text_off') : group.prompt === null ? gap('not_in_feed') : known(group.prompt),
-      response: !captureText ? gap('text_off') : group.failed ? gap('not_reported') : known(group.texts.join('\n')),
+      prompt: !captureText ? gap('text_off') : group.promptLost ? gap('malformed') : group.prompt === null ? gap('not_in_feed') : known(group.prompt),
+      response: !captureText ? gap('text_off') : group.failed ? gap('not_reported') : group.textLost ? gap('malformed') : known(group.texts.join('\n')),
       reasoningChars: null,
     });
     for (const tool of group.tools) {
@@ -136,7 +147,6 @@ export function importClaudeCode(text: string, options?: ImportOptions): ImportR
       });
     }
   }
-  const kept = capped(calls);
-  const keys = new Set(kept.items.map(call => call.key));
-  return { ok: true, feeds: ['engine-log'], calls: kept.items, tools: kept.capped ? tools.filter(tool => tool.call !== null && keys.has(tool.call)) : tools, malformed, capped: kept.capped };
+  const kept = limitRecord(calls, tools);
+  return { ok: true, feeds: ['engine-log'], calls: kept.calls, tools: kept.tools, malformed, truncatedCalls: kept.truncatedCalls, truncatedTools: kept.truncatedTools };
 }

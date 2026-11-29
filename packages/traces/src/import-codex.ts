@@ -1,6 +1,6 @@
 import { gap, known, type Known } from './known.js';
 import type { CallInput, ImportOptions, ImportResult, ToolInput } from './feed.js';
-import { capped, checkLog, count, epochMs, isObj, isoMs, jsonLines, list, modelName, obj, own, readOptions, str, type Obj } from './feed-read.js';
+import { LOST_LINE, checkLog, count, epochMs, isObj, isoMs, jsonLines, limitRecord, list, modelName, obj, own, readOptions, str, type Obj } from './feed-read.js';
 import { categoryOf, toolName } from './tools.js';
 import type { Feed, Outcome } from './vocab.js';
 
@@ -37,6 +37,8 @@ interface Turn {
   prompt: string | null;
   ttft: number | undefined;
   aborted: boolean;
+  /** True when a line of the rollout was lost to the line cap inside this turn, so its prompt or reply may be missing. */
+  lost: boolean;
   replies: string[];
   replyEnd: number | undefined;
   tools: ToolDraft[];
@@ -54,10 +56,11 @@ function outputText(payload: Obj | undefined): string | undefined {
 }
 
 /** The outcome of each turn of the stream, in order. A turn with no end is `not_finished`. */
-function readStream(text: string): { readonly thread: string | undefined; readonly turns: readonly Known<Outcome>[] } {
+function readStream(text: string): { readonly thread: string | undefined; readonly turns: readonly Known<Outcome>[]; readonly malformed: number } {
   const turns: Known<Outcome>[] = [];
   let thread: string | undefined, open = false;
-  for (const record of jsonLines(text).records) {
+  const lines = jsonLines(text);
+  for (const record of lines.records) {
     const type = str(record, 'type');
     if (type === 'thread.started') thread = str(record, 'thread_id');
     else if (type === 'turn.started') { turns.push(gap('not_finished')); open = true; }
@@ -67,7 +70,7 @@ function readStream(text: string): { readonly thread: string | undefined; readon
       open = false;
     }
   }
-  return { thread, turns };
+  return { thread, turns, malformed: lines.malformed };
 }
 
 export function importCodex(input: { readonly rollout: string; readonly stream?: string | undefined }, options?: ImportOptions): ImportResult {
@@ -87,7 +90,7 @@ export function importCodex(input: { readonly rollout: string; readonly stream?:
   let model: unknown, session: string | undefined;
 
   const open = (id: string | undefined, start: Known<number>): Turn => {
-    const turn: Turn = { id: id ?? `turn-${turns.length + 1}`, start, cursor: start, prompt: null, ttft: undefined, aborted: false, replies: [], replyEnd: undefined, tools: [], calls: [] };
+    const turn: Turn = { id: id ?? `turn-${turns.length + 1}`, start, cursor: start, prompt: null, ttft: undefined, aborted: false, lost: false, replies: [], replyEnd: undefined, tools: [], calls: [] };
     turns.push(turn);
     state.current = turn;
     return turn;
@@ -107,6 +110,10 @@ export function importCodex(input: { readonly rollout: string; readonly stream?:
   };
 
   for (const record of records) {
+    if (record === LOST_LINE) {
+      if (state.current !== null) state.current.lost = true;
+      continue;
+    }
     const type = str(record, 'type'), payload = obj(record, 'payload'), kind = str(payload, 'type'), time = isoMs(own(record, 'timestamp'));
     if (type === 'session_meta') {
       session = str(payload, 'id');
@@ -188,8 +195,8 @@ export function importCodex(input: { readonly rollout: string; readonly stream?:
         endedAt: draft.endedAt,
         firstOutputAt: first && turn.ttft !== undefined && start.known ? start.value + turn.ttft : null,
         outcome: place === turn.calls.length - 1 ? outcomeOf(turn, index) : known('completed'),
-        prompt: !captureText ? gap('text_off') : turn.prompt === null ? gap('not_in_feed') : known(turn.prompt),
-        response: !captureText ? gap('text_off') : known(draft.response),
+        prompt: !captureText ? gap('text_off') : turn.lost ? gap('malformed') : turn.prompt === null ? gap('not_in_feed') : known(turn.prompt),
+        response: !captureText ? gap('text_off') : turn.lost ? gap('malformed') : known(draft.response),
         reasoningChars: null,
       });
       for (const tool of draft.tools) {
@@ -204,8 +211,6 @@ export function importCodex(input: { readonly rollout: string; readonly stream?:
       }
     });
   });
-  const kept = capped(calls);
-  const keys = new Set(kept.items.map(call => call.key));
-  return { ok: true, feeds, calls: kept.items, tools: kept.capped ? tools.filter(tool => tool.call !== null && keys.has(tool.call)) : tools, malformed, capped: kept.capped };
+  const kept = limitRecord(calls, tools);
+  return { ok: true, feeds, calls: kept.calls, tools: kept.tools, malformed: malformed + (stream?.malformed ?? 0), truncatedCalls: kept.truncatedCalls, truncatedTools: kept.truncatedTools };
 }
-

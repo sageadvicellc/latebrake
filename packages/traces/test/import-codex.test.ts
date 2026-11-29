@@ -158,3 +158,23 @@ test('a hostile rollout does not reach a prototype', () => {
   assert.deepEqual(result.calls[0]?.tokens.input, gap('not_reported'));
   assert.equal(({} as Record<string, unknown>)['input_tokens'], undefined);
 });
+
+test('the lines of the stream that cannot be read are counted with the lines of the rollout', () => {
+  const result = importCodex({ rollout, stream: `${stream}not json\n{"type":"turn.started"` });
+  assert.ok(result.ok);
+  assert.equal(result.malformed, 3);
+  assert.deepEqual(result.feeds, ['engine-log', 'codex-stream']);
+});
+
+test('a line of the rollout that was lost to the line cap leaves the prompt and the reply of the calls of that turn a gap, and the next turn is whole', () => {
+  const big = JSON.stringify({ timestamp: '2026-11-20T11:10:03.000Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'call-1', output: 'x'.repeat(5 * 1024 * 1024) } });
+  const lines = rollout.split('\n');
+  const at = lines.findIndex(item => item.includes('function_call_output'));
+  const cut = [...lines.slice(0, at), big, ...lines.slice(at + 1)].join('\n');
+  const result = importCodex({ rollout: cut, stream });
+  assert.ok(result.ok);
+  assert.equal(result.malformed, 2);
+  assert.deepEqual(result.calls.map(call => [call.prompt.known, call.response.known]), [[true, true], [false, false], [false, false]]);
+  assert.deepEqual(result.calls[1]?.prompt, gap('malformed'));
+  assert.deepEqual(result.calls[0]?.prompt, known('Reply with the single word: ok'));
+});

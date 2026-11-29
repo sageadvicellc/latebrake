@@ -19,7 +19,7 @@ test('the log gives six model calls, in order, and counts the lines that are not
   assert.deepEqual(result.calls.map(call => call.key), ['msg_1', 'msg_2', 'msg_3', 'msg_4', 'msg_5', 'msg_6']);
   assert.equal(result.malformed, 2);
   assert.deepEqual(result.feeds, ['engine-log']);
-  assert.equal(result.capped, false);
+  assert.deepEqual([result.truncatedCalls, result.truncatedTools], [0, 0]);
 });
 
 test('a call holds the prompt, the response, the model, the tokens with the cache, the start and the end, and the outcome', () => {
@@ -141,4 +141,38 @@ test('a hostile log does not reach the prototype of anything', () => {
   assert.equal(({} as Record<string, unknown>)['polluted'], undefined);
   assert.deepEqual(result.calls[0]?.tokens.input, gap('not_reported'));
   assert.deepEqual(result.calls[0]?.tokens.output, gap('not_reported'));
+});
+
+const line = (record: object): string => JSON.stringify(record);
+const user = (text: string) => line({ type: 'user', message: { role: 'user', content: text } });
+const reply = (id: string, text: string, extra: object = {}) => line({ type: 'assistant', requestId: `r-${id}`, timestamp: '2026-11-20T10:00:05.000Z', message: { id, model: 'claude-haiku-5-5', content: [{ type: 'text', text }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 2 } }, ...extra });
+const tooLong = line({ type: 'user', message: { role: 'user', content: 'a'.repeat(5 * 1024 * 1024) } });
+
+test('a log of more calls than a record may hold keeps the newest calls, and says how many were left out', () => {
+  const lines: string[] = [];
+  for (let n = 0; n < 10_003; n += 1) lines.push(reply(`m${n}`, 'x'));
+  const result = importClaudeCode(lines.join('\n'));
+  assert.ok(result.ok);
+  assert.equal(result.calls.length, 10_000);
+  assert.equal(result.calls[0]?.key, 'm3');
+  assert.equal(result.calls[9_999]?.key, 'm10002');
+  assert.equal(result.truncatedCalls, 3);
+});
+
+test('a prompt that was lost to the line cap leaves the prompt of the calls after it a gap, until the next prompt of the person is read', () => {
+  const text = [user('the first prompt'), reply('m1', 'one'), tooLong, reply('m2', 'two'), reply('m3', 'three'), user('the second prompt'), reply('m4', 'four')].join('\n');
+  const result = importClaudeCode(text);
+  assert.ok(result.ok);
+  assert.equal(result.malformed, 1);
+  assert.deepEqual(result.calls.map(item => item.prompt), [known('the first prompt'), gap('malformed'), gap('malformed'), known('the second prompt')]);
+  assert.deepEqual(result.calls[0]?.response, gap('malformed'), 'the line that was lost may have been a part of the reply that was open');
+  assert.deepEqual(result.calls.slice(1).map(item => item.response), [known('two'), known('three'), known('four')]);
+});
+
+test('a reply that was cut by the line cap in the middle of the log is a gap and not a known reply', () => {
+  const text = [user('prompt'), reply('m1', 'start of a reply'), tooLong].join('\n');
+  const result = importClaudeCode(text);
+  assert.ok(result.ok);
+  assert.deepEqual(result.calls[0]?.response, gap('malformed'));
+  assert.deepEqual(result.calls[0]?.prompt, known('prompt'));
 });

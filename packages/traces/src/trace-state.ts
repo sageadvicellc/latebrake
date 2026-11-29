@@ -77,6 +77,10 @@ export interface TraceState {
   /** The time of the last write or reaction, by the clock of the store. Retention counts from it, and never from a time that an engine log gave. */
   writtenAt: number;
   feeds: Feed[];
+  /** What the importers dropped, as the largest value that any record gave. */
+  skippedLines: number;
+  truncatedCalls: number;
+  truncatedTools: number;
   readonly events: StoredEvent[];
   readonly texts: TextRecord[];
   /** The write id of each event that a feed wrote, and the sequence number of its event. */
@@ -92,8 +96,11 @@ export interface TraceState {
 
 export const FORMAT = 'bowerloom/trace/v1';
 
-export const headerLine = (trace: Pick<TraceState, 'id' | 'engine' | 'harness' | 'session' | 'run' | 'route' | 'feeds' | 'createdAt'>): string =>
-  JSON.stringify({ format: FORMAT, id: trace.id, engine: trace.engine, harness: trace.harness, session: trace.session, run: trace.run, route: trace.route, feeds: trace.feeds, createdAt: trace.createdAt });
+export const headerLine = (trace: Pick<TraceState, 'id' | 'engine' | 'harness' | 'session' | 'run' | 'route' | 'feeds' | 'createdAt' | 'skippedLines' | 'truncatedCalls' | 'truncatedTools'>): string =>
+  JSON.stringify({
+    format: FORMAT, id: trace.id, engine: trace.engine, harness: trace.harness, session: trace.session, run: trace.run, route: trace.route, feeds: trace.feeds,
+    skippedLines: trace.skippedLines, truncatedCalls: trace.truncatedCalls, truncatedTools: trace.truncatedTools, createdAt: trace.createdAt,
+  });
 
 export function eventLine(event: StoredEvent): string {
   if (event.kind === 'call') {
@@ -115,4 +122,4 @@ export const textLine = (record: TextRecord): string =>
 export const lineBytes = (line: string): number => Buffer.byteLength(line, 'utf8') + 1;
 
 /** The bytes that a trace takes in the store: its header, its event lines, and its text lines. */
-export const factBytesOf = (trace: Pick<TraceState, 'id' | 'engine' | 'harness' | 'session' | 'run' | 'route' | 'feeds' | 'createdAt' | 'eventBytes'>): number => lineBytes(headerLine(trace)) + trace.eventBytes;
+export const factBytesOf = (trace: Pick<TraceState, 'id' | 'engine' | 'harness' | 'session' | 'run' | 'route' | 'feeds' | 'createdAt' | 'eventBytes' | 'skippedLines' | 'truncatedCalls' | 'truncatedTools'>): number => lineBytes(headerLine(trace)) + trace.eventBytes;

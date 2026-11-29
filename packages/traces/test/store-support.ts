@@ -32,7 +32,7 @@ export const call = (key: string, over: Partial<CallInput> = {}): CallInput => (
 export const tool = (over: Partial<ToolInput> = {}): ToolInput => ({ call: 'c1', category: 'read', name: 'Read', input: '{"file_path":"a.txt"}', output: 'text of a', at: START + 2000, ...over });
 
 export const input = (over: Partial<RecordInput> = {}): RecordInput => ({
-  engine: 'claude-code', harness: 'plain-harness', session: 'session-1', run: 'run-1', route: 'A', feeds: ['engine-log'], calls: [call('c1')], tools: [], ...over,
+  engine: 'claude-code', harness: 'plain-harness', session: 'session-1', run: 'run-1', route: 'A', feeds: ['engine-log'], calls: [call('c1')], tools: [], skippedLines: 0, truncatedCalls: 0, truncatedTools: 0, ...over,
 });
 
 export function made(options: Partial<TraceStoreOptions> = {}) {

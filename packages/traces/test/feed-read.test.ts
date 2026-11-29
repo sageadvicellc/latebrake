@@ -1,7 +1,7 @@
 // The readers that every importer uses: own properties only, lines read one at a time, and a gap with a reason for every figure that is missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkLog, count, epochMs, isoMs, jsonLines, modelName, own, readOptions, timeFrom } from '../src/feed-read.js';
+import { LOST_LINE, checkLog, count, epochMs, isoMs, jsonLines, limitRecord, modelName, own, readOptions, timeFrom } from '../src/feed-read.js';
 import { gap, known } from '../src/known.js';
 
 test('own reads a key that the record has, and never one that it inherits', () => {
@@ -61,4 +61,25 @@ test('a log must be text within the size cap', () => {
   assert.deepEqual(checkLog('x'), { ok: true, text: 'x' });
   assert.deepEqual(checkLog(null), { ok: false, reason: 'request' });
   assert.deepEqual(checkLog('x'.repeat(64 * 1024 * 1024 + 1)), { ok: false, reason: 'too_large' });
+});
+
+test('a line over the line cap is a lost line in its place in the list, and is counted', () => {
+  const result = jsonLines(`{"a":1}\n{"b":"${'x'.repeat(5 * 1024 * 1024)}"}\n{"c":3}`);
+  assert.deepEqual(result.records, [{ a: 1 }, LOST_LINE, { c: 3 }]);
+  assert.equal(result.malformed, 1);
+});
+
+test('the limit of a record keeps the newest calls and the newest tool calls, and counts what it left out', () => {
+  const calls = Array.from({ length: 10_002 }, (_, index) => ({ key: `c${index}` }));
+  const tools = [{ call: 'c0' }, { call: null }, { call: 'c5000' }, { call: 'c10001' }];
+  const kept = limitRecord(calls, tools);
+  assert.equal(kept.calls.length, 10_000);
+  assert.equal(kept.calls[0]?.key, 'c2');
+  assert.deepEqual(kept.tools, [{ call: null }, { call: 'c5000' }, { call: 'c10001' }]);
+  assert.deepEqual([kept.truncatedCalls, kept.truncatedTools], [2, 1]);
+  const many = limitRecord([{ key: 'c' }], Array.from({ length: 100_003 }, (_, index) => ({ call: index === 0 ? 'c' : null })));
+  assert.equal(many.tools.length, 100_000);
+  assert.equal(many.truncatedTools, 3);
+  assert.deepEqual(many.tools[0], { call: null });
+  assert.deepEqual(limitRecord([], []), { calls: [], tools: [], truncatedCalls: 0, truncatedTools: 0 });
 });
