@@ -1,7 +1,7 @@
 // The redaction pass: home paths become `~`, and email addresses, phone numbers, and token-shaped strings become `[redacted]`. Every replacement is counted. Test values are fake, and the token shapes are built at run time.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { NO_REDACTIONS, addCounts, redact } from '../src/redact.js';
+import { NO_REDACTIONS, addCounts, cutUrlCredentials, redact } from '../src/redact.js';
 import { looksLikeSecret } from '../../gauge-manifest/src/secrets.js';
 
 const run = (text: string) => redact(text);
@@ -471,5 +471,44 @@ test('the URL credential pass takes time in proportion to a 16 MiB hostile text'
     const started = Date.now();
     redact(input);
     assert.ok(Date.now() - started < 30_000, `${input.slice(0, 12)} took ${Date.now() - started} ms`);
+  }
+});
+
+/** The regular expression that read URL credentials before the scan took its place. It is kept here to prove that the scan gives the same text. */
+const OLD_URL_CREDENTIAL = /(?<=:\/\/)[^\s/@:]{0,256}:(?!\d{1,5}\/)[^\s]{0,1024}@(?=\[|[\p{L}\p{N}._-]+(?::\d{1,5})?(?:[/?#\\;,&)\]"'<>\s]|$))/gu;
+
+test('the scan of URL credentials gives the same text as the regular expression that it replaced, on 2,000 strings that look like URLs', () => {
+  const pieces = ['http://', '://', 'https://', 'a', 'b', 'u', 'p', 'x1', '12', '12345/', '123456/', '1', ':', ':', '/', '/', '@', '@', '@', ' ', '\n', '.', '_', '-', 'host', 'h1,h2', ',', ';', '&', '?', '#', '\\', ')', ']', '[', '[::1]', '"', "'", '<', '>', '%40', 'ü', 'é', 'ñ', ':80', ':8080/', 'u:p@', 'user:pass@', ':pw@', '@host', '@@', '://:'];
+  let seed = 20_261_129;
+  const next = (): number => { seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0; return seed; };
+  let changed = 0;
+  for (let round = 0; round < 2_000; round += 1) {
+    let text = '';
+    for (let count = 2 + (next() % 24); count > 0; count -= 1) text += pieces[next() % pieces.length];
+    const expected = text.replace(OLD_URL_CREDENTIAL, '[redacted]@');
+    const got = cutUrlCredentials(text, { start: 0, limit: Number.POSITIVE_INFINITY });
+    assert.equal(got.text, expected, JSON.stringify(text));
+    assert.equal(got.count, expected === text ? 0 : [...text.matchAll(OLD_URL_CREDENTIAL)].length, JSON.stringify(text));
+    if (expected !== text) changed += 1;
+  }
+  assert.ok(changed > 100, `${changed} of the strings held a credential`);
+});
+
+test('the scan gives the same text on long users and passwords, at the edges of their sizes', () => {
+  for (const [user, password] of [[255, 1023], [256, 1024], [257, 1024], [256, 1025], [0, 1024], [0, 1025], [1, 0]] as const) {
+    for (const host of ['@host/x', '@host', '@', '@/x', '@h@h2 x']) {
+      const text = `see https://${'u'.repeat(user)}:${'p.'.repeat(Math.ceil(password / 2)).slice(0, password)}${host} end`;
+      assert.equal(cutUrlCredentials(text, { start: 0, limit: Number.POSITIVE_INFINITY }).text, text.replace(OLD_URL_CREDENTIAL, '[redacted]@'), `${user} ${password} ${host}`);
+    }
+  }
+});
+
+test('a text of 16 MiB that is made of the shapes of a URL credential is read in a few seconds, whatever the shape', () => {
+  const size = 16 * 1024 * 1024;
+  for (const shape of ['://:a@', 'http://a:b@', 'http://u:p@h:1', '://:', '://a:', '://a:b', '://:@', '://a:@@@@']) {
+    const input = shape.repeat(Math.floor(size / shape.length));
+    const started = Date.now();
+    redact(input);
+    assert.ok(Date.now() - started < 5_000, `${shape} took ${Date.now() - started} ms`);
   }
 });

@@ -56,8 +56,61 @@ const BEARER = /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi;
  * The user name and the password of a URL, then an at sign and a host. The user may be empty (`redis://:pw@host`) and has 256 characters at most. The password runs to the last at sign within 1,024 characters, so an at sign or a slash in
  * it does not end it. A password that starts with a port and a slash (`localhost:3000/api/users@2x.png`) is a host and a path, not a credential. What follows the at sign must be a host: letters of any alphabet, digits, dots,
  * underscores and dashes, then a port if there is one, then a place where a host ends: a slash, a backslash, a question mark, a hash, a semicolon, a comma (a list of hosts), an ampersand, a bracket, a quote, a space, or the end of the text.
+ *
+ * This is a scan and not a regular expression, so that its time is in proportion to the length of the text: a regular expression that starts at every `://` reads up to 1,280 characters for each, and a text that is made of `://:a@` takes
+ * 20 s at 64 MiB. The scan finds each at sign once, with a host after it (a sorted list), and for each `://` looks only for the last such at sign in the window, by a binary search. The window is counted in UTF-16 units, not in code points.
  */
-const URL_CREDENTIAL = /(?<=:\/\/)[^\s/@:]{0,256}:(?!\d{1,5}\/)[^\s]{0,1024}@(?=\[|[\p{L}\p{N}._-]+(?::\d{1,5})?(?:[/?#\\;,&)\]"'<>\s]|$))/gu;
+const HOST_AFTER = /\[|[\p{L}\p{N}._-]+(?::\d{1,5})?(?:[/?#\\;,&)\]"'<>\s]|$)/uy;
+const SPACE = /\s/g;
+
+const isUserStop = (code: number, ch: string): boolean => code === 47 || code === 64 || code === 58 || (code <= 32 || code >= 127 ? /\s/.test(ch) : false);
+
+export function cutUrlCredentials(text: string, scope: Scope): { text: string; count: number } {
+  const length = text.length;
+  let at = text.indexOf('@');
+  if (at === -1) return { text, count: 0 };
+  // The at signs that have a host after them, in order.
+  const good: number[] = [];
+  for (; at !== -1; at = text.indexOf('@', at + 1)) {
+    HOST_AFTER.lastIndex = at + 1;
+    if (HOST_AFTER.test(text)) good.push(at);
+  }
+  if (good.length === 0) return { text, count: 0 };
+  const parts: string[] = [];
+  let last = 0, count = 0, delta = 0, reach = scope.limit, from = 0, space = -1;
+  const spaceFrom = (position: number): number => {
+    if (space < position) { SPACE.lastIndex = position; const found = SPACE.exec(text); space = found === null ? Number.POSITIVE_INFINITY : found.index; }
+    return space;
+  };
+  for (let found = text.indexOf('://', from); found !== -1; found = text.indexOf('://', from)) {
+    from = found + 1;
+    const start = found + 3;
+    let end = start;
+    while (end < length && end - start <= 256 && !isUserStop(text.charCodeAt(end), text.charAt(end))) end += 1;
+    if (end >= length || end - start > 256 || text.charCodeAt(end) !== 58) continue;
+    const password = end + 1;
+    let digits = 0;
+    while (digits < 6 && text.charCodeAt(password + digits) >= 48 && text.charCodeAt(password + digits) <= 57) digits += 1;
+    if (digits >= 1 && digits <= 5 && text.charCodeAt(password + digits) === 47) continue;
+    const limit = Math.min(password + 1024, spaceFrom(password) - 1);
+    // The last at sign with a host after it, at or before the limit.
+    let low = 0, high = good.length - 1, found_ = -1;
+    while (low <= high) { const middle = (low + high) >> 1; if ((good[middle] as number) <= limit) { found_ = middle; low = middle + 1; } else high = middle - 1; }
+    if (found_ === -1 || (good[found_] as number) < password) continue;
+    const close = good[found_] as number;
+    from = Math.max(from, close - 2);
+    if (start < scope.start || start >= scope.limit) continue;
+    parts.push(text.slice(last, start), `${MARKER}@`);
+    last = close + 1;
+    count += 1;
+    delta += MARKER.length + 1 - (close + 1 - start);
+    reach = Math.max(reach, close + 1);
+  }
+  scope.limit = reach + delta;
+  if (count === 0) return { text, count: 0 };
+  parts.push(text.slice(last));
+  return { text: parts.join(''), count };
+}
 const KEYS = '(?:password|passwd|secret|token|api[_-]?key|apikey|authorization|access[_-]?key)';
 const KEY_DOUBLE = new RegExp(`(?<![A-Za-z])(${KEYS}["']?\\s*[:=]\\s*")(?!\\[redacted\\]")[^"\\n]+(")`, 'gi');
 const KEY_SINGLE = new RegExp(`(?<![A-Za-z])(${KEYS}["']?\\s*[:=]\\s*')(?!\\[redacted\\]')[^'\\n]+(')`, 'gi');
@@ -199,7 +252,7 @@ export function redact(text: string, options: RedactOptions = {}): Redacted {
     const mark = (pattern: RegExp, marker: string | ((...groups: string[]) => string)): void => { const done = swap(current, pattern, marker, scope); current = done.text; token += done.count; };
     mark(SLACK_HOOK, MARKER);
     mark(BEARER, MARKER);
-    if (current.includes('@')) mark(URL_CREDENTIAL, `${MARKER}@`);
+    { const done = cutUrlCredentials(current, scope); current = done.text; token += done.count; }
     mark(KEY_DOUBLE, (_all, key, close) => `${key}${MARKER}${close}`);
     mark(KEY_SINGLE, (_all, key, close) => `${key}${MARKER}${close}`);
     mark(KEY_AUTHORIZATION, (_all, key) => `${key}${MARKER}`);
