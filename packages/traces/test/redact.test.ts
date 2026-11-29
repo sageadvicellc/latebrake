@@ -375,3 +375,29 @@ test('an AWS-style secret needs a digit, so a path of mixed case with a slash an
   assert.equal(run(`open ${path} now`).text, `open ${path} now`);
   assert.equal(run(`open ${path.slice(0, 39)}7 now`).text, 'open [redacted] now');
 });
+
+test('a URL with a host and a port, then a path that holds an at sign, is not a credential: a package, an image, a scope, and a long path stay as they are', () => {
+  for (const text of [
+    'http://localhost:3000/api/users@2x.png', 'npm i http://registry:4873/pkg@1.2.3', 'http://localhost:5173/@vite/client', 'https://example.com:443/a/b/c@d/e',
+    'http://localhost:8080/@scope/pkg', 'see http://host:9/p@q now', 'https://cdn.example.invalid:8443/img/a@2x.png?x=1',
+  ]) assert.equal(run(text).text, text, text);
+});
+
+test('a credential in a URL is still removed when the password holds an at sign, a slash, a colon, or digits only, and a host follows the last at sign', () => {
+  for (const [text, expected] of [
+    ['https://u:p@w@host.example.invalid/x', 'https://[redacted]@host.example.invalid/x'], ['https://user:pa/ss@host/x', 'https://[redacted]@host/x'], ['ssh://git:pa:ss@github.invalid:22/x', 'ssh://[redacted]@github.invalid:22/x'],
+    ['postgres://user:12345@db', 'postgres://[redacted]@db'], ['postgres://user:12345@db:5432/app', 'postgres://[redacted]@db:5432/app'], ['clone https://bot:tok/en@git.example.invalid.', 'clone https://[redacted]@git.example.invalid.'],
+  ] as const) assert.equal(run(text).text, expected, text);
+});
+
+test('the password of a URL credential may be 256 characters, and a longer one is not read as a credential', () => {
+  const password = 'p/'.repeat(128);
+  assert.equal(password.length, 256);
+  assert.equal(run(`https://user:${password}@host.example.invalid/x`).text, 'https://[redacted]@host.example.invalid/x');
+  assert.equal(run(`https://user:${password}p/@host.example.invalid/x`).text.includes('[redacted]@'), false);
+});
+
+test('an address with a file name, a version, or a number for a domain is not an email: a retina image, a package version, and a scoped name stay', () => {
+  for (const text of ['users@2x.png', 'pkg@1.2.3', 'icon@3x.webp and logo@2x.svg', 'lodash@4.17.21']) assert.equal(run(text).text, text, text);
+  for (const text of ['write to bob@example.com now', 'bob.smith+tag@mail.example.co.uk', 'x@y.io']) assert.equal(run(text).counts.email, 1, text);
+});

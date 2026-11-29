@@ -52,8 +52,11 @@ const SPACED_NAME = `(?:${WORD}(?: ${WORD}){1,2}(?=[/\\\\]|\\r?\\n|$)|${NAME})`;
 const PREFIXED = /\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}\b|gh[pousr]_[A-Za-z0-9]{20,}|(?:sk|pk|rk)-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{7,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|[nN][pP][mM]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{16,})/g;
 const SLACK_HOOK = /(?:https?:\/\/)?hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+/g;
 const BEARER = /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi;
-/** The user name and the password of a URL: the password runs to the last at sign within 256 characters, so an at sign or a slash in it does not end it, and the scan stays linear. */
-const URL_CREDENTIAL = /(?<=:\/\/)[^\s/@:]{1,128}:[^\s]{0,256}@/g;
+/**
+ * The user name and the password of a URL, then an at sign and a host. The password runs to the last at sign within 256 characters, so an at sign or a slash in it does not end it. A password that starts with a port and a slash
+ * (`localhost:3000/api/users@2x.png`) is a host and a path, not a credential. What follows the at sign must be a host: a name, then a port if there is one, then the end of the URL (a slash, a question mark, a hash, a space, a quote, or the end).
+ */
+const URL_CREDENTIAL = /(?<=:\/\/)[^\s/@:]{1,128}:(?!\d{1,5}\/)[^\s]{0,256}@(?=[A-Za-z0-9][A-Za-z0-9.-]*(?::\d{1,5})?(?:[/?#\s"'<>)\]]|\.?$))/g;
 const KEYS = '(?:password|passwd|secret|token|api[_-]?key|apikey|authorization|access[_-]?key)';
 const KEY_DOUBLE = new RegExp(`(?<![A-Za-z])(${KEYS}["']?\\s*[:=]\\s*")(?!\\[redacted\\]")[^"\\n]+(")`, 'gi');
 const KEY_SINGLE = new RegExp(`(?<![A-Za-z])(${KEYS}["']?\\s*[:=]\\s*')(?!\\[redacted\\]')[^'\\n]+(')`, 'gi');
@@ -62,7 +65,8 @@ const KEY_AUTHORIZATION = /(?<![A-Za-z])(authorization["']?\s*[:=]\s*)(?!\[redac
 const KEY_VALUE = /(?<![A-Za-z])((?:password|passwd|secret|token|api[_-]?key|apikey|authorization|access[_-]?key)["']?\s*[:=]\s*["']?)(?!\[redacted\])([^\s"',;&}\]]+)/gi;
 const SSN = /(?<![\d-])\d{3}-\d{2}-\d{4}(?![\d-])/g;
 const AWS_SECRET = /(?<![A-Za-z0-9/+=])(?=[A-Za-z0-9/+=]{0,39}[A-Z])(?=[A-Za-z0-9/+=]{0,39}[a-z])(?=[A-Za-z0-9/+=]{0,39}[0-9])(?=[A-Za-z0-9/+=]{0,39}[/+])[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])/g;
-const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
+/** An email: its last label starts with a letter and is not the name of an asset file, so `users@2x.png`, `pkg@1.2.3` and `lodash@4.17.21` are not emails. */
+const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+(?!(?:png|jpe?g|gif|svg|webp|avif|ico|bmp|tiff?|css|js|mjs|cjs|ts|tsx|jsx|json|map|woff2?|ttf|eot|otf|mp[34]|webm|pdf)(?![A-Za-z0-9-]))[A-Za-z][A-Za-z0-9-]*/g;
 const WINDOWS_HOME = new RegExp(`(?<!\\w)[A-Za-z]:(?:\\\\{1,2}|/)Users(?:\\\\{1,2}|/)${SPACED_NAME}`, 'g');
 const WSL_SHARE = new RegExp(String.raw`(?<![\w\\])\\\\wsl(?:\$|\.localhost)\\[^\\\s]+\\home\\${SPACED_NAME}`, 'g');
 const WSL_HOME = new RegExp(`(?<![\\w.~-])/mnt/[a-z]/Users/${SPACED_NAME}`, 'g');
