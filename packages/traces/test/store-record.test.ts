@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gap, known } from '../src/known.js';
-import { call, DAY, input, made, recorded, START, tool } from './store-support.js';
+import { call, DAY, input, made, recorded, START, tool, wrote } from './store-support.js';
 
 const lines = (store: ReturnType<typeof made>['store'], trace: string) => {
   const raw = store.person.rawLines(trace);
@@ -14,7 +14,7 @@ const lines = (store: ReturnType<typeof made>['store'], trace: string) => {
 test('a record writes one trace for the session, named by the session, with the ids, the route, and the feeds in its header', () => {
   const { store } = made();
   const result = store.feed.record(input({ feeds: ['engine-log', 'codex-stream'] }));
-  assert.deepEqual(result, { ok: true, value: { trace: 't-session-1', written: 1, duplicates: 0, off: false } });
+  assert.deepEqual(result, wrote({ trace: 't-session-1', written: 1, duplicates: 0, off: false }));
   const { facts } = lines(store, 't-session-1');
   assert.deepEqual(facts[0], { format: 'bowerloom/trace/v1', id: 't-session-1', engine: 'claude-code', harness: 'plain-harness', session: 'session-1', run: 'run-1', route: 'A', feeds: ['engine-log', 'codex-stream'], createdAt: Date.parse('2026-11-25T00:00:00.000Z') });
 });
@@ -52,7 +52,7 @@ test('the same call written twice is one call, and the second record reports a d
   const { store } = made();
   recorded(store);
   const again = store.feed.record(input());
-  assert.deepEqual(again, { ok: true, value: { trace: 't-session-1', written: 0, duplicates: 1, off: false } });
+  assert.deepEqual(again, wrote({ trace: 't-session-1', written: 0, duplicates: 1, off: false }));
   const { facts, text } = lines(store, 't-session-1');
   assert.equal(facts.length, 2);
   assert.equal(text.length, 2);
@@ -70,7 +70,7 @@ test('a later record of the same session adds new calls and keeps the old ones, 
   const { store } = made();
   recorded(store);
   const result = store.feed.record(input({ calls: [call('c1'), call('c2')], feeds: ['engine-log', 'codex-stream'] }));
-  assert.deepEqual(result, { ok: true, value: { trace: 't-session-1', written: 1, duplicates: 1, off: false } });
+  assert.deepEqual(result, wrote({ trace: 't-session-1', written: 1, duplicates: 1, off: false }));
   const { facts } = lines(store, 't-session-1');
   assert.deepEqual(facts.slice(1).map(event => event['seq']), [1, 2]);
   const trace = store.person.readTrace('t-session-1');
@@ -191,7 +191,7 @@ test('a tool call written twice is one tool call', () => {
   const { store } = made();
   recorded(store, { tools: [tool(), tool({ category: 'edit' })] });
   const again = store.feed.record(input({ tools: [tool(), tool({ category: 'edit' })] }));
-  assert.deepEqual(again, { ok: true, value: { trace: 't-session-1', written: 0, duplicates: 3, off: false } });
+  assert.deepEqual(again, wrote({ trace: 't-session-1', written: 0, duplicates: 3, off: false }));
 });
 
 test('the time of an event is the end of the call, then its start, then the clock', () => {
@@ -203,10 +203,10 @@ test('the time of an event is the end of the call, then its start, then the cloc
 
 test('while tracing is off nothing is written, and the answer says so', () => {
   const { store } = made({ enabled: false });
-  assert.deepEqual(store.feed.record(input()), { ok: true, value: { trace: 't-session-1', written: 0, duplicates: 0, off: true } });
+  assert.deepEqual(store.feed.record(input()), wrote({ trace: 't-session-1', written: 0, duplicates: 0, off: true }));
   assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
   assert.equal(store.person.setEnabled(true).ok, true);
-  assert.deepEqual(store.feed.record(input()), { ok: true, value: { trace: 't-session-1', written: 1, duplicates: 0, off: false } });
+  assert.deepEqual(store.feed.record(input()), wrote({ trace: 't-session-1', written: 1, duplicates: 0, off: false }));
 });
 
 test('a record that is not well formed is refused with the part that is wrong, and nothing is written', () => {
@@ -314,4 +314,71 @@ test('a failure inside the pass is a coded refusal that names the call, and noth
   const done = store.feed.record(input({ calls: [call('c1', { prompt: known('fine') }), call('c2')] }));
   assert.deepEqual(done, { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'calls', index: 0 });
   assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
+});
+
+test('a trace that the person deleted stays deleted: the same log written again writes nothing for the calls that were deleted, and says how many', () => {
+  const { store } = made();
+  const trace = recorded(store, { calls: [call('c1'), call('c2')], tools: [tool({ call: 'c2' })] });
+  assert.deepEqual(store.person.deleteTrace(trace), { ok: true, value: { removed: 1 } });
+  const again = store.feed.record(input({ calls: [call('c1'), call('c2')], tools: [tool({ call: 'c2' })] }));
+  assert.deepEqual(again, wrote({ trace, written: 0, skippedDeleted: 3 }));
+  assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
+  assert.deepEqual(store.person.readTrace(trace), { ok: false, code: 'GAUGE_TRACE_UNKNOWN' });
+});
+
+test('a new call of a trace that was deleted is written, and only the deleted calls are skipped', () => {
+  const { store } = made();
+  const trace = recorded(store, { calls: [call('c1'), call('c2')] });
+  store.person.deleteTrace(trace);
+  const again = store.feed.record(input({ calls: [call('c1'), call('c2'), call('c3')] }));
+  assert.deepEqual(again, wrote({ trace, written: 1, skippedDeleted: 2 }));
+  const view = store.person.readTrace(trace);
+  assert.ok(view.ok);
+  assert.equal(view.value.callCount, 1);
+});
+
+test('clear is as sticky as a delete, for every trace', () => {
+  const { store } = made();
+  recorded(store, { session: 'sa' });
+  recorded(store, { session: 'sb', calls: [call('x1')] });
+  assert.deepEqual(store.person.clear(), { ok: true, value: { removed: 2 } });
+  assert.deepEqual(store.feed.record(input({ session: 'sa' })), wrote({ trace: 't-sa', written: 0, skippedDeleted: 1 }));
+  assert.deepEqual(store.feed.record(input({ session: 'sb', calls: [call('x1')] })), wrote({ trace: 't-sb', written: 0, skippedDeleted: 1 }));
+  assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
+});
+
+test('a call with the same key in another session is not a deleted call', () => {
+  const { store } = made();
+  const trace = recorded(store, { session: 'sa' });
+  store.person.deleteTrace(trace);
+  assert.deepEqual(store.feed.record(input({ session: 'sb' })), wrote({ trace: 't-sb', written: 1 }));
+});
+
+test('deleting the text is not a delete of the trace, and a log that is imported again still has no text', () => {
+  const { store } = made();
+  const trace = recorded(store);
+  store.person.deleteText(trace);
+  assert.deepEqual(store.feed.record(input()), wrote({ trace, duplicates: 1 }));
+  const text = store.person.readText(trace, {});
+  assert.ok(text.ok);
+  assert.deepEqual(text.value, { trace, deleted: true, texts: [] });
+});
+
+test('expiry does not leave a tombstone: a log of a trace that expired is written again', () => {
+  const { store, time } = made();
+  const trace = recorded(store);
+  time.advance(31 * DAY);
+  assert.deepEqual(store.expire(), { removed: 1 });
+  assert.deepEqual(store.feed.record(input()), wrote({ trace, written: 1 }));
+});
+
+test('the tombstones are bounded: past the cap the oldest go first, and what went is written again', () => {
+  const { store } = made({ caps: { tombstones: 3 } });
+  const names = ['sa', 'sb', 'sc'];
+  for (const session of names) { recorded(store, { session }); store.person.deleteTrace(`t-${session}`); }
+  assert.deepEqual(store.feed.record(input({ session: 'sa' })), wrote({ trace: 't-sa', written: 0, skippedDeleted: 1 }));
+  recorded(store, { session: 'sd' });
+  store.person.deleteTrace('t-sd');
+  assert.deepEqual(store.feed.record(input({ session: 'sa' })), wrote({ trace: 't-sa', written: 1 }), 'the oldest tombstone went to make room');
+  assert.deepEqual(store.feed.record(input({ session: 'sd' })), wrote({ trace: 't-sd', written: 0, skippedDeleted: 1 }));
 });

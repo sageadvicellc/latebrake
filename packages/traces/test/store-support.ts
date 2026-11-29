@@ -2,6 +2,7 @@
 import { gap, known } from '../src/known.js';
 import type { CallInput, ToolInput } from '../src/feed.js';
 import type { RecordInput } from '../src/record.js';
+import type { Recorded } from '../src/store.js';
 import { createTraceStore, type TraceStore, type TraceStoreOptions } from '../src/store.js';
 import type { GaugeAccess, TracesPermission } from '../src/reader.js';
 import type { GrantReason } from '../../gauge-manifest/src/permissions.js';
@@ -72,3 +73,8 @@ export function access(options: AccessOptions = {}): GaugeAccess & { readonly ch
     },
   };
 }
+
+/** The answer of a record, with the counts that a test does not name at 0. */
+export const wrote = (over: Partial<Recorded> & { readonly trace: string | null }): { readonly ok: true; readonly value: Recorded } => ({
+  ok: true, value: { written: 0, duplicates: 0, updated: 0, conflicting: 0, skippedDeleted: 0, off: false, ...over },
+});

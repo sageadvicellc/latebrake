@@ -16,6 +16,8 @@ export const MAX_TRACES = 20_000;
 /** The caps on keystones (reacted traces): a proposal for the person to confirm. */
 export const MAX_KEYSTONES = 500;
 export const MAX_KEYSTONE_BYTES = 256 * 1024 * 1024;
+/** The most write ids that the tombstones of deleted traces hold in all. The oldest tombstone goes first. */
+export const MAX_TOMBSTONES = 500_000;
 /** The most bytes of the text file of one trace. This is a proposal that the person confirms: the spec gives the text file its own cap and no number. */
 export const MAX_TEXT_FILE_BYTES = 64 * 1024 * 1024;
 /** The most bytes (UTF-8) of one text record. A longer text is cut on a character edge and marked `cut`. */
