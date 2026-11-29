@@ -1,6 +1,7 @@
 import { gap, known, type Known } from './known.js';
 import { looksLikeSecret } from '../../gauge-manifest/src/secrets.js';
 import { redact } from './redact.js';
+import { HOME_INSIDE } from './tools.js';
 import { MAX_CALLS_PER_RECORD, MAX_KEY_LENGTH, MAX_TIME_MS, MAX_TOOLS_PER_RECORD, isToolDetail, type ToolDetail } from './vocab.js';
 import type { ImportOptions } from './feed.js';
 
@@ -100,7 +101,7 @@ const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
 /** A model name: plain characters, 128 at most, and nothing that looks like a secret or that the redaction pass would change (an email, a home path). A name that is not one is `malformed`, and a missing name is `not_in_feed`. */
 export function modelName(value: unknown): Known<string> {
   if (value === undefined || value === null) return gap('not_in_feed');
-  return typeof value === 'string' && MODEL.test(value) && !looksLikeSecret(value) && redact(value).total === 0 ? known(value) : gap('malformed');
+  return typeof value === 'string' && MODEL.test(value) && !HOME_INSIDE.test(value) && !looksLikeSecret(value) && redact(value).total === 0 ? known(value) : gap('malformed');
 }
 
 /** The options of a call, read once: the detail is one of three words, and an unknown word reads as the default, which is the safe one. */

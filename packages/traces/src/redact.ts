@@ -46,16 +46,23 @@ const NAME_END = '\\s/\\\\"\'`<>|:*?,;()\\[\\]{}';
 const NAME = `[^${NAME_END}]*[^${NAME_END}.]`;
 /** One word of a folder name, and a name of up to three words that a separator follows (`Jane Doe/`), which is read before the one-word name so that a space does not end a name early. */
 const WORD = `[^${NAME_END}]+`;
-const SPACED_NAME = `(?:${WORD}(?: ${WORD}){1,2}(?=[/\\\\])|${NAME})`;
+const SPACED_NAME = `(?:${WORD}(?: ${WORD}){1,2}(?=[/\\\\]|\\r?\\n|$)|${NAME})`;
 const PREFIXED = /\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}\b|gh[pousr]_[A-Za-z0-9]{20,}|(?:sk|pk|rk)-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{7,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|[nN][pP][mM]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{16,})/g;
 const SLACK_HOOK = /(?:https?:\/\/)?hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+/g;
 const BEARER = /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi;
-const URL_CREDENTIAL = /(?<=:\/\/)[^\s/@:]+:[^\s/@]+@/g;
+/** The user name and the password of a URL: the password runs to the last at sign within 256 characters, so an at sign or a slash in it does not end it, and the scan stays linear. */
+const URL_CREDENTIAL = /(?<=:\/\/)[^\s/@:]{1,128}:[^\s]{0,256}@/g;
+const KEYS = '(?:password|passwd|secret|token|api[_-]?key|apikey|authorization|access[_-]?key)';
+const KEY_DOUBLE = new RegExp(`(?<![A-Za-z])(${KEYS}["']?\\s*[:=]\\s*")(?!\\[redacted\\]")[^"\\n]+(")`, 'gi');
+const KEY_SINGLE = new RegExp(`(?<![A-Za-z])(${KEYS}["']?\\s*[:=]\\s*')(?!\\[redacted\\]')[^'\\n]+(')`, 'gi');
+/** `Authorization` takes the scheme word and the token: `Basic dXNl...`, `Token abc...`, or any other scheme that is followed by a token of 8 characters or more. */
+const KEY_AUTHORIZATION = /(?<![A-Za-z])(authorization["']?\s*[:=]\s*)(?!\[redacted\])(?:[A-Za-z][A-Za-z0-9_-]*[ \t]+(?=[^\s"',;&}\]]{8,}))?[^\s"',;&}\]]+/gi;
 const KEY_VALUE = /(?<![A-Za-z])((?:password|passwd|secret|token|api[_-]?key|apikey|authorization|access[_-]?key)["']?\s*[:=]\s*["']?)(?!\[redacted\])([^\s"',;&}\]]+)/gi;
 const SSN = /(?<![\d-])\d{3}-\d{2}-\d{4}(?![\d-])/g;
-const AWS_SECRET = /(?<![A-Za-z0-9/+=])(?=[A-Za-z0-9/+=]{0,39}\/)(?=[A-Za-z0-9/+=]{0,39}\+)[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])/g;
+const AWS_SECRET = /(?<![A-Za-z0-9/+=])(?=[A-Za-z0-9/+=]{0,39}[A-Z])(?=[A-Za-z0-9/+=]{0,39}[a-z])(?=[A-Za-z0-9/+=]{0,39}[0-9])(?=[A-Za-z0-9/+=]{0,39}[/+])[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])/g;
 const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
 const WINDOWS_HOME = new RegExp(`(?<!\\w)[A-Za-z]:(?:\\\\{1,2}|/)Users(?:\\\\{1,2}|/)${SPACED_NAME}`, 'g');
+const WSL_SHARE = new RegExp(String.raw`(?<![\w\\])\\\\wsl(?:\$|\.localhost)\\[^\\\s]+\\home\\${SPACED_NAME}`, 'g');
 const WSL_HOME = new RegExp(`(?<![\\w.~-])/mnt/[a-z]/Users/${SPACED_NAME}`, 'g');
 const UNIX_HOME = new RegExp(`(?<![\\w.~-])/(?:Users|home)/(?!Shared(?!\\w))${SPACED_NAME}`, 'g');
 const ROOT_HOME = /(?<![\w.~-])\/root(?=\/)/g;
@@ -65,19 +72,33 @@ const PHONE = /(?<![\w.+-])(?:(?:\+\d{1,3}[ .-]?)?(?:\(\d{2,4}\)[ .-]?\d{3,4}[ .
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** Replaces every match of a pattern with the marker and gives the new text and the number of matches. */
-function swap(text: string, pattern: RegExp, marker: string | ((...groups: string[]) => string)): { text: string; count: number } {
-  let count = 0;
+/** The part of a piece that belongs to it: a match that starts before `start` was the job of the piece before, and a match that starts at `limit` or later is left for the next piece. A match that starts before it and ends after it is made whole, and the limit moves to its end. */
+interface Scope { start: number; limit: number }
+
+/** Replaces every match of a pattern that starts inside the scope with the marker, and gives the new text and the number of matches. */
+function swap(text: string, pattern: RegExp, marker: string | ((...groups: string[]) => string), scope: Scope): { text: string; count: number } {
+  let count = 0, delta = 0, reach = scope.limit;
   const out = text.replace(pattern, (...groups: string[]) => {
+    const all = groups[0] as string;
+    const offset = groups[groups.length - 2] as unknown as number;
+    if (offset < scope.start || offset >= scope.limit) return all;
+    const replacement = typeof marker === 'string' ? marker : marker(...groups);
     count += 1;
-    return typeof marker === 'string' ? marker : marker(...groups);
+    delta += replacement.length - all.length;
+    reach = Math.max(reach, offset + all.length);
+    return replacement;
   });
+  scope.limit = reach + delta;
   return { text: out, count };
 }
 
 /** The size of a piece of text for the regular expressions, and how far back from its end a place to cut it is looked for. */
 const PIECE = 1024 * 1024;
 const SEARCH = 64 * 1024;
+/** How far past the end of a piece a match that starts in it may reach. */
+const OVERLAP = 4096;
+/** How many characters of the piece before a piece reads, so that a look behind (the `://` before a user name) sees what stands before the edge. */
+const CONTEXT = 64;
 
 /** Cuts the private key blocks out of a text, by a scan: `-----BEGIN <words with PRIVATE KEY>-----` to its `-----END` line, or to the end of the text when there is none. */
 function cutKeys(text: string): { text: string; count: number } {
@@ -130,39 +151,51 @@ function cutRuns(text: string): { text: string; count: number } {
   return { text: parts.join(''), count };
 }
 
-/** Cuts a text into pieces of about 1 MiB, at a line feed or a space where one is found in the last 64 KiB, and anywhere otherwise. */
-function pieces(text: string): string[] {
-  if (text.length <= PIECE) return [text];
+const isBreak = (code: number): boolean => code === 32 || code === 9 || code === 10 || code === 13 || code === 34 || code === 39 || code === 44 || code === 59;
+
+/** Where the piece that starts at `from` ends: at a space, a line, a quote, a comma, or a semicolon in the last 64 KiB of about 1 MiB, and at 1 MiB when there is none. */
+function pieceEnd(text: string, from: number): number {
+  const end = from + PIECE;
+  if (end >= text.length) return text.length;
+  for (let index = end; index > end - SEARCH; index -= 1) if (isBreak(text.charCodeAt(index - 1))) return index;
+  return end;
+}
+
+/**
+ * Runs a work function over a text of any length, one piece at a time. A piece reads on into the next 4096 characters, so that a match that stands on the edge is made whole, and the next piece starts where that match ends.
+ * The work function replaces only the matches that start inside the scope of its piece.
+ */
+function each(input: string, work: (piece: string, scope: Scope) => string): string {
   const out: string[] = [];
   let from = 0;
-  while (from < text.length) {
-    let end = Math.min(from + PIECE, text.length);
-    if (end < text.length) {
-      let cut = -1;
-      for (let index = end; index > end - SEARCH && cut === -1; index -= 1) if (text.charCodeAt(index - 1) === 10) cut = index;
-      for (let index = end; index > end - SEARCH && cut === -1; index -= 1) { const code = text.charCodeAt(index - 1); if (code === 32 || code === 9 || code === 13) cut = index; }
-      if (cut !== -1) end = cut;
-    }
-    out.push(text.slice(from, end));
-    from = end;
+  while (from < input.length) {
+    const end = pieceEnd(input, from);
+    const before = Math.min(from, CONTEXT);
+    if (end >= input.length) { out.push(work(input.slice(from - before), { start: before, limit: Infinity }).slice(before)); break; }
+    const sliceEnd = Math.min(input.length, end + OVERLAP);
+    const scope: Scope = { start: before, limit: end - from + before };
+    const done = work(input.slice(from - before, sliceEnd), scope);
+    out.push(done.slice(before, scope.limit));
+    from = sliceEnd - (done.length - scope.limit);
   }
-  return out;
+  return out.join('');
 }
 
 /** The pass. It gives the new text, the count of each kind, and the total. Text that holds nothing to hide comes back unchanged. */
 export function redact(text: string, options: RedactOptions = {}): Redacted {
   let token = 0, email = 0, homePath = 0, phone = 0;
-  const each = (input: string, work: (piece: string) => string): string => pieces(input).map(work).join('');
-  const swapIn = (piece: string, pattern: RegExp, marker: string | ((...groups: string[]) => string)): { text: string; count: number } => swap(piece, pattern, marker);
   const keys = cutKeys(text);
   token += keys.count;
   // The tokens with a known prefix first, so that a signed web token is one token, and then the long runs, found in the whole text so that a run is one run.
-  const prefixed = each(keys.text, piece => {
+  const prefixed = each(keys.text, (piece, scope) => {
     let current = piece;
-    const mark = (pattern: RegExp, marker: string | ((...groups: string[]) => string)): void => { const done = swapIn(current, pattern, marker); current = done.text; token += done.count; };
+    const mark = (pattern: RegExp, marker: string | ((...groups: string[]) => string)): void => { const done = swap(current, pattern, marker, scope); current = done.text; token += done.count; };
     mark(SLACK_HOOK, MARKER);
     mark(BEARER, MARKER);
     mark(URL_CREDENTIAL, `${MARKER}@`);
+    mark(KEY_DOUBLE, (_all, key, close) => `${key}${MARKER}${close}`);
+    mark(KEY_SINGLE, (_all, key, close) => `${key}${MARKER}${close}`);
+    mark(KEY_AUTHORIZATION, (_all, key) => `${key}${MARKER}`);
     mark(KEY_VALUE, (_all, key) => `${key}${MARKER}`);
     mark(PREFIXED, MARKER);
     mark(SSN, MARKER);
@@ -172,15 +205,16 @@ export function redact(text: string, options: RedactOptions = {}): Redacted {
   const runs = cutRuns(prefixed);
   token += runs.count;
   const homes = (options.homes ?? []).filter((home): home is string => typeof home === 'string' && home.length >= MIN_HOME_LENGTH);
-  const rest = each(runs.text, piece => {
+  const rest = each(runs.text, (piece, scope) => {
     let current = piece;
     const step = (pattern: RegExp, marker: string): number => {
-      const done = swapIn(current, pattern, marker);
+      const done = swap(current, pattern, marker, scope);
       current = done.text;
       return done.count;
     };
     email += step(EMAIL, MARKER);
     for (const home of homes) homePath += step(new RegExp(`(?<![\\w.~-])${escapeRegExp(home)}(?=$|[\\s/\\\\"'\`<>|,;:)\\]}])`, 'g'), HOME);
+    homePath += step(WSL_SHARE, HOME);
     homePath += step(WSL_HOME, HOME);
     homePath += step(WINDOWS_HOME, HOME);
     homePath += step(UNIX_HOME, HOME);

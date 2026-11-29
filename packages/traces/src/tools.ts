@@ -25,4 +25,7 @@ export function categoryOf(name: unknown): ToolCategory {
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,127}$/;
 /** A tool name that may be kept: plain characters, 128 at most, and nothing that the redaction pass would change. Any other name is `null`, so a hostile name cannot carry text into a trace. */
-export const toolName = (name: unknown): string | null => (typeof name === 'string' && NAME.test(name) && redact(name).total === 0 ? name : null);
+/** A home folder inside a name, after a word: `x/Users/bob/y`. The pass leaves it, since it reads a path from its start, so a name that holds one is not kept. */
+export const HOME_INSIDE = /[/\\](?:Users|home)[/\\]/i;
+
+export const toolName = (name: unknown): string | null => (typeof name === 'string' && NAME.test(name) && !HOME_INSIDE.test(name) && redact(name).total === 0 ? name : null);

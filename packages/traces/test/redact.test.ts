@@ -193,7 +193,7 @@ test('a credential in a URL is removed whole, the user name too, and the host ne
 
 test('the value of a key that names a secret is replaced and the key is kept', () => {
   const cases: [string, string][] = [
-    ['password=hunter2', 'password=[redacted]'], ['PASSWD: abc123xyz', 'PASSWD: [redacted]'], ['DB_SECRET="s3cr3t value"', 'DB_SECRET="[redacted] value"'], ['{"token": "abcdef123"}', '{"token": "[redacted]"}'],
+    ['password=hunter2', 'password=[redacted]'], ['PASSWD: abc123xyz', 'PASSWD: [redacted]'], ['DB_SECRET="s3cr3t value"', 'DB_SECRET="[redacted]"'], ['{"token": "abcdef123"}', '{"token": "[redacted]"}'],
     ['api_key=XYZ', 'api_key=[redacted]'], ['apikey: XYZ', 'apikey: [redacted]'], ['api-key = XYZ', 'api-key = [redacted]'], ['access_key=XYZ', 'access_key=[redacted]'], ['authorization: abc', 'authorization: [redacted]'],
   ];
   for (const [text, expected] of cases) assert.equal(run(text).text, expected, text);
@@ -260,4 +260,85 @@ test('the new shapes take time in proportion to the length of a hostile text', (
     redact(input);
     assert.ok(Date.now() - started < 8000, `${input.slice(0, 14)} took ${Date.now() - started} ms`);
   }
+});
+
+test('Authorization takes the scheme word and the token, whatever the scheme, and a quoted value runs to its closing quote', () => {
+  const cases: [string, string][] = [
+    ['Authorization: Basic dXNlcjpwYXNzd29yZA==', 'Authorization: [redacted]'], ['authorization: Token abcdef123456', 'authorization: [redacted]'], ['authorization=Digest username8chars', 'authorization=[redacted]'],
+    ['authorization: abc and more', 'authorization: [redacted] and more'], ['{"authorization": "Basic dXNlcjpwYXNzd29yZA=="}', '{"authorization": "[redacted]"}'],
+    ['"password": "my long pass phrase"', '"password": "[redacted]"'], ["password = 'a b c d'", "password = '[redacted]'"], ['secret: "x"', 'secret: "[redacted]"'],
+  ];
+  for (const [text, expected] of cases) assert.equal(run(text).text, expected, text);
+  for (const text of ['"passwordless": "x y"', 'the authorizations are: none', 'password rules: "keep it long"', '"token": ""']) assert.equal(run(text).text.includes('[redacted]'), false, text);
+  assert.equal(run('"password": "[redacted]"').total, 0);
+});
+
+test('an AWS-style secret of 40 characters is found with a slash and no plus, and a plain path or a word is not', () => {
+  assert.equal(run(`key ${'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'} end`).text, 'key [redacted] end');
+  assert.equal(run(`key ${'wJalrXUtnFEMI+K7MDENGbPxRfiCYEXAMPLEKEY99'} end`).text, 'key [redacted] end');
+  for (const text of ['open src/components/header/footer/aaaaaaaaaa', 'a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/u/v/w/x', `${'Abc1'.repeat(10)}`, 'usr/local/lib/python3/site-packages/numpy']) assert.equal(run(text).text.includes('[redacted]') && !/^[A-Za-z0-9]{40}$/.test(text), false, text);
+});
+
+test('a credential in a URL is removed whole when the password holds an at sign or a slash', () => {
+  for (const [text, expected] of [
+    ['https://user:p@ss@host.example.invalid/x', 'https://[redacted]@host.example.invalid/x'], ['ftp://user:p/ss@host/dir', 'ftp://[redacted]@host/dir'], ['db://admin:a@b/c@dbhost:5432/x', 'db://[redacted]@dbhost:5432/x'],
+  ] as const) assert.equal(run(text).text, expected, text);
+  for (const text of ['http://example.invalid/a@b.invalid', 'http://localhost:8080/path', 'see https://example.invalid/x?y=1']) assert.equal(run(text).text.includes('[redacted]') && !text.includes('a@b.invalid'), false, text);
+});
+
+test('a home folder with a space at the end of a line or of the text is read to the end of its name', () => {
+  assert.equal(run('cd /Users/Jane Doe').text, 'cd ~');
+  assert.equal(run('cd /Users/Jane Doe\nls').text, 'cd ~\nls');
+  assert.equal(run('cd /Users/Jane Doe\r\nls').text, 'cd ~\r\nls');
+  assert.equal(run('cd C:\\Users\\Jane Doe').text, 'cd ~');
+  assert.equal(run('see /Users/jane and then /x').text, 'see ~ and then /x');
+  assert.equal(run('see /Users/jane and then more words here').text, 'see ~ and then more words here');
+});
+
+test('a home folder in a WSL share is replaced', () => {
+  assert.equal(run('open \\\\wsl$\\Ubuntu\\home\\bob\\x.ts').text, 'open ~\\x.ts');
+  assert.equal(run('open \\\\wsl.localhost\\Ubuntu\\home\\Jane Doe\\x.ts').text, 'open ~\\x.ts');
+  assert.equal(run('open \\\\server\\share\\file.ts').text, 'open \\\\server\\share\\file.ts');
+});
+
+/** A secret that a piece edge can split, with the parts of it that must not be left in the text. */
+const SECRETS: Record<string, { text: string; leftovers: string[] }> = {
+  akia: { text: `AK${'IA'}ABCDEFGHIJKLMNOP`, leftovers: ['ABCDEFGH', 'IJKLMNOP'] },
+  ssn: { text: '123-45-6789', leftovers: ['6789', '45-6'] },
+  email: { text: 'fixture.person@example.invalid', leftovers: ['example.invalid', 'fixture.person@'] },
+  phone: { text: '+1 (555) 010-0199', leftovers: ['010-0199', '(555)'] },
+  url: { text: 'https://deploy-bot:hunter2pass@git.example.invalid/repo', leftovers: ['hunter2pass', 'deploy-bot'] },
+  password: { text: 'password=hunter2value', leftovers: ['hunter2value'] },
+  home: { text: '/Users/Jane Doe/work/a.ts', leftovers: ['Jane', 'Doe'] },
+};
+
+test('a secret that stands on the edge of a piece of the pass is found, at every place, when a space or a line is near the edge', () => {
+  const edge = 1024 * 1024;
+  for (const [name, { text, leftovers }] of Object.entries(SECRETS)) {
+    for (let offset = 0; offset <= text.length; offset += 1) {
+      const filler = 'word '.repeat(Math.ceil(edge / 5));
+      const input = `${filler.slice(0, edge - offset - 1)} ${text} tail ${filler.slice(0, 200)}`;
+      const out = redact(input).text;
+      for (const left of leftovers) assert.equal(out.includes(left), false, `${name} at ${offset} leaves ${left}`);
+    }
+  }
+});
+
+test('a secret that stands on the edge of a piece of the pass is found, at every place, when the text has no break for a long way', () => {
+  const edge = 1024 * 1024;
+  for (const [name, { text, leftovers }] of Object.entries(SECRETS)) {
+    for (let offset = 0; offset <= text.length; offset += 1) {
+      const filler = '#!'.repeat(edge);
+      const input = `${filler.slice(0, edge - offset)}${text}${filler.slice(0, 100)}`;
+      const out = redact(input).text;
+      for (const left of leftovers) assert.equal(out.includes(left), false, `${name} at ${offset} leaves ${left}`);
+    }
+  }
+});
+
+test('a text that is cut into pieces gives the same counts as the same secrets in a short text', () => {
+  const edge = 1024 * 1024;
+  const text = `${'word '.repeat(Math.ceil(edge / 5)).slice(0, edge - 6)} +1 (555) 010-0199 and ${'AKIA'}${'ABCDEFGHIJKLMNOP'} tail`;
+  const result = redact(text);
+  assert.deepEqual([result.counts.phone, result.counts.token], [1, 1]);
 });

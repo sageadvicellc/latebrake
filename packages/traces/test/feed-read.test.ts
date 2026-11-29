@@ -105,3 +105,8 @@ test('the lines past the most that an importer reads are counted, and each is a 
   assert.equal(result.records.length, 2_000_003);
   assert.deepEqual(result.records.slice(-4), [{ a: 1 }, LOST_LINE, LOST_LINE, LOST_LINE]);
 });
+
+test('a model name with a home folder inside it, after a word, is malformed', () => {
+  for (const bad of ['x/Users/bob/y', 'local/home/bob/m.gguf', 'a\\Users\\bob\\m']) assert.deepEqual(modelName(bad), gap('malformed'), bad);
+  assert.deepEqual(modelName('org/users-model'), known('org/users-model'));
+});

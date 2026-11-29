@@ -28,3 +28,8 @@ test('a tool name that the redaction pass would change is dropped', () => {
   for (const bad of ['mcp__me@example.invalid', 'tool:/home/fixture-owner/x', `sk-${'a'.repeat(24)}`]) assert.equal(toolName(bad), null, bad);
   assert.equal(toolName('mcp__server__lookup'), 'mcp__server__lookup');
 });
+
+test('a tool name with a home folder inside it, after a word, is dropped', () => {
+  for (const bad of ['x/Users/bob/y', 'tool:/home/bob/x', 'a/home/bob']) assert.equal(toolName(bad), null, bad);
+  assert.equal(toolName('org/homepage'), 'org/homepage');
+});
