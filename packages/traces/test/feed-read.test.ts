@@ -219,3 +219,12 @@ test('the estimate of a tool call line follows the detail of the store: no name 
   assert.equal(toolLineBytes(texts, 'categories'), toolLineBytes(tool({ name: null, input: null, output: null }), 'categories'));
   assert.ok(toolLineBytes(texts, 'full') > toolLineBytes(texts, 'names'));
 });
+
+test('a call that is listed twice with the same key has its tool calls taken once: the tool calls that fill most of the budget are kept for both calls', () => {
+  const twice = [call('a'), call('a')];
+  const tools = Array.from({ length: 30_000 }, () => tool({ call: 'a', name: null, input: null, output: null }));
+  const kept = limitRecord(twice, tools);
+  assert.equal(kept.calls.length, 2);
+  assert.equal(kept.tools.length, 30_000);
+  assert.equal(kept.truncatedCalls + kept.truncatedTools, 0);
+});

@@ -414,14 +414,18 @@ test('a text of more than one piece comes out exactly as the same text would if 
   }
 });
 
-test('a piece is cut at a comma, a quote, a semicolon, or a space, so that a long value after it is whole in the next piece', () => {
+test('a piece is cut at a comma, a quote, a semicolon, a space, or a line, so that a long value after it is whole in the next piece', () => {
   const edge = 1024 * 1024;
   const value = 'ab.'.repeat(2000);
   for (const separator of [',', '"', "'", ';', ' ', '\n']) {
-    const filler = `word${separator}`.repeat(Math.ceil(edge / 5) + 2000);
+    const unit = `word${separator}`;
+    const filler = unit.repeat(Math.ceil(edge / 5) + 2000);
     for (const place of [-100, 100]) {
-      const out = run(`${filler.slice(0, edge + place - 1)} password=${value} tail`).text;
+      // The value starts right after a separator, so a cut at that separator is the only way that the value is whole.
+      const cut = Math.floor((edge + place) / 5) * 5;
+      const out = run(`${filler.slice(0, cut)}password=${value} tail`).text;
       assert.equal(out.includes('ab.ab.ab.'), false, `${JSON.stringify(separator)} at ${place}`);
+      assert.equal(out.endsWith('password=[redacted] tail'), true, `${JSON.stringify(separator)} at ${place}`);
     }
   }
 });
@@ -430,4 +434,13 @@ test('an AWS-style secret needs an upper-case letter and a lower-case letter, so
   const lower = 'abcdefghijklmnopqrstuvwxyz/0123456789ab';
   const upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ/0123456789AB';
   for (const text of [`${lower}c`, `${upper}C`]) { assert.equal(text.length, 40); assert.equal(run(`open ${text} now`).text, `open ${text} now`, text); }
+});
+
+test('a URL credential needs a host after its at sign: an at sign that ends a text, or that a slash follows, is not one, and a bracketed address is a host', () => {
+  for (const text of ['see https://user:pass@', 'https://user:pass@ and more', 'https://user:pass@/path', 'https://user:pass@"x"']) assert.equal(run(text).counts.token, 0, text);
+  assert.equal(run('db://user:pass@[::1]:5432/app').text, 'db://[redacted]@[::1]:5432/app');
+});
+
+test('an address whose last label only starts like a file name is an email: a word boundary ends the name of a file', () => {
+  for (const text of ['bob@host.maps', 'bob@corp.jsx2', 'bob@site.pngs', 'bob@x.mapping.org']) assert.equal(run(text).counts.email, 1, text);
 });

@@ -187,6 +187,14 @@ test('a lost line of the person that is followed by a call of a later reply does
   assert.deepEqual(result.calls.map(item => item.prompt), [known('p1'), gap('malformed'), known('p1')]);
 });
 
+test('a lost line of the person poisons the prompt of the next call only: a later lost line that is not a line of the person leaves the prompt of the call after it known', () => {
+  const text = [user('p'), reply('m0', 'zero'), tooLong, reply('m1', 'one'), tooLongAssistant, reply('m2', 'two')].join('\n');
+  const result = importClaudeCode(text);
+  assert.ok(result.ok);
+  assert.deepEqual(result.calls.map(item => item.prompt), [known('p'), gap('malformed'), known('p')]);
+  assert.deepEqual(result.calls.map(item => item.response), [known('zero'), gap('malformed'), gap('malformed')]);
+});
+
 test('a lost line inside the lines of one reply leaves the reply of that call a gap, and the prompt and the neighbours stay known', () => {
   const part = (text: string) => reply('m2', text);
   const text = [user('p1'), reply('m1', 'one'), user('p2'), part('start'), tooLong, part('end'), reply('m3', 'three')].join('\n');

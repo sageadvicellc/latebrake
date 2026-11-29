@@ -221,3 +221,7 @@ test('a lost line inside a call poisons that call, and a later call of the same 
   const lines = [started('t1'), said('t1', 'ask'), answered('t1', 'one'), 'not json', used('t1'), answered('t1', 'two'), used('t1'), ended('t1')];
   assert.deepEqual(states(lines), [['t1:1', false, false], ['t1:2', true, true]]);
 });
+
+test('a lost line in a turn that has no call is the lost start of the first call of the next turn', () => {
+  assert.deepEqual(states([started('t1'), 'not json', ended('t1'), ...turn('t2'), ...turn('t3')]), [['t2:1', false, false], ['t3:1', true, true]]);
+});

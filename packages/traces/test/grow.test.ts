@@ -96,3 +96,49 @@ test('a copy of a call that is stored takes its place even when the trace has no
   assert.deepEqual(value(store.person.readTrace('t-session-1')).calls.find(item => start(item) === START + 59)?.outcome, known('completed'));
   assert.deepEqual(store.feed.record(input({ calls: [call('c59', { startedAt: known(START + 59), endedAt: known(START + 60) })] })), wrote({ trace: 't-session-1', duplicates: 1 }));
 });
+
+test('the room of the updates of a record is taken before the room of its new calls, so that an update that grows is never refused', () => {
+  const { store } = made({ caps: { traceBytes: 40_000 } });
+  const running = (index: number, model: Known<string>) => call(`c${index}`, { startedAt: known(START + index), endedAt: index >= 30 ? gap('not_finished') : known(START + index + 1), model });
+  const first = store.feed.record(input({ calls: Array.from({ length: 60 }, (_, index) => running(index, gap('not_in_feed'))) }));
+  assert.ok(first.ok);
+  // The running calls come again with a long model name each, which grows each line, and with new calls after them.
+  const long = known(`m${'-model'.repeat(20)}`);
+  const second = store.feed.record(input({ calls: [...Array.from({ length: 60 }, (_, index) => call(`c${index}`, { startedAt: known(START + index), endedAt: known(START + index + 1), model: long })), ...Array.from({ length: 80 }, (_, index) => call(`n${index}`, { startedAt: known(START + 100 + index) }))] }));
+  assert.ok(second.ok, JSON.stringify(second));
+  assert.ok(second.ok && second.value.updated === 30);
+  assert.ok(factBytes(store, 't-session-1') <= 40_000);
+});
+
+test('a call that fits with only some of its tool calls is kept with the newest of them, and the others are counted', () => {
+  const { store } = made({ caps: { traceBytes: 30_000 } });
+  const done = value(store.feed.record(input({ calls: [call('c1')], tools: Array.from({ length: 200 }, () => tool({ call: 'c1' })) })));
+  assert.ok(done.written > 10 && done.written < 201);
+  assert.equal(done.truncatedTools, 201 - done.written);
+  assert.equal(done.truncatedCalls, 0);
+  assert.equal(value(store.person.readTrace('t-session-1')).tools.length, done.written - 1);
+});
+
+test('the detail of the store sets the size of a tool call line: a store at the full detail keeps room for the gap of a text that the importer did not give', () => {
+  const { store } = made({ toolDetail: 'full', caps: { traceBytes: 40_000 } });
+  const done = store.feed.record(input({ calls: [call('c1')], tools: Array.from({ length: 300 }, () => tool({ call: 'c1', name: 'Read', input: null, output: null })) }));
+  assert.ok(done.ok, JSON.stringify(done));
+  assert.ok(done.ok && done.value.truncatedTools > 0);
+  assert.ok(factBytes(store, 't-session-1') <= 40_000);
+});
+
+test('a tool call that is new for a call that is stored is written, and the tool calls that were stored are duplicates', () => {
+  const { store } = made();
+  assert.ok(store.feed.record(input({ calls: [call('c1')], tools: [tool({ call: 'c1' })] })).ok);
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1')], tools: [tool({ call: 'c1' }), tool({ call: 'c1' })] })), wrote({ trace: 't-session-1', written: 1, duplicates: 2 }));
+  assert.deepEqual(store.feed.record(input({ calls: [], tools: [tool({ call: 'c1' }), tool({ call: 'c1' }), tool({ call: 'c1' })] })), wrote({ trace: 't-session-1', written: 1, duplicates: 2 }));
+  assert.equal(value(store.person.readTrace('t-session-1')).tools.length, 3);
+});
+
+test('a reaction is possible on a trace that was filled by one record, and the room of it is kept', () => {
+  const { store } = made({ caps: { traceBytes: 60_000 } });
+  const calls = Array.from({ length: 200 }, (_, index) => call(`c${index}`, { startedAt: known(START + index) }));
+  assert.ok(store.feed.record(input({ calls })).ok);
+  const reacted = store.person.react({ trace: 't-session-1', call: 1, emoji: '☺️' });
+  assert.ok(reacted.ok, JSON.stringify(reacted));
+});

@@ -56,7 +56,7 @@ const BEARER = /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi;
  * The user name and the password of a URL, then an at sign and a host. The password runs to the last at sign within 256 characters, so an at sign or a slash in it does not end it. A password that starts with a port and a slash
  * (`localhost:3000/api/users@2x.png`) is a host and a path, not a credential. What follows the at sign must be a host: a name, then a port if there is one, then the end of the URL (a slash, a question mark, a hash, a space, a quote, or the end).
  */
-const URL_CREDENTIAL = /(?<=:\/\/)[^\s/@:]{1,128}:(?!\d{1,5}\/)[^\s]{0,256}@(?=[A-Za-z0-9][A-Za-z0-9.-]*(?::\d{1,5})?(?:[/?#\s"'<>)\]]|\.?$))/g;
+const URL_CREDENTIAL = /(?<=:\/\/)[^\s/@:]{1,128}:(?!\d{1,5}\/)[^\s]{0,256}@(?=\[|[A-Za-z0-9][A-Za-z0-9.-]*(?::\d{1,5})?(?:[/?#\s"'<>)\]]|\.?$))/g;
 const KEYS = '(?:password|passwd|secret|token|api[_-]?key|apikey|authorization|access[_-]?key)';
 const KEY_DOUBLE = new RegExp(`(?<![A-Za-z])(${KEYS}["']?\\s*[:=]\\s*")(?!\\[redacted\\]")[^"\\n]+(")`, 'gi');
 const KEY_SINGLE = new RegExp(`(?<![A-Za-z])(${KEYS}["']?\\s*[:=]\\s*')(?!\\[redacted\\]')[^'\\n]+(')`, 'gi');

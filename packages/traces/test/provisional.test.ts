@@ -60,6 +60,18 @@ test('a newer partial copy (more output tokens, no end) replaces a partial call,
   assert.deepEqual(value(store.person.readText('t-session-1', { call: 1 })).texts.map(item => item.text), ['hello', 'a short reply that grew']);
 });
 
+test('a copy with more output tokens and the same text is newer, and a copy with a longer text and the same tokens is newer', () => {
+  const running = (output: number, text: string) => call('c1', { endedAt: gap('not_finished'), outcome: gap('not_finished'), response: known(text), tokens: { ...call('x').tokens, output: known(output) } });
+  const byTokens = made();
+  recorded(byTokens.store, { calls: [running(10, 'same text')] });
+  assert.deepEqual(byTokens.store.feed.record(input({ calls: [running(11, 'same text')] })), wrote({ trace: 't-session-1', updated: 1 }));
+  assert.deepEqual(value(byTokens.store.person.readTrace('t-session-1')).calls[0]?.tokens.output, known(11));
+  const byText = made();
+  recorded(byText.store, { calls: [running(10, 'same text')] });
+  assert.deepEqual(byText.store.feed.record(input({ calls: [running(10, 'same text, and more')] })), wrote({ trace: 't-session-1', updated: 1 }));
+  assert.deepEqual(value(byText.store.person.readText('t-session-1', { call: 1 })).texts.map(item => item.text), ['hello', 'same text, and more']);
+});
+
 test('a copy whose end is before the stored end does not replace a running call, and a copy whose end is the same or later does', () => {
   const { store } = made();
   recorded(store, { calls: [call('c1', { outcome: gap('not_reported'), endedAt: known(START + 5000), tokens: { ...call('x').tokens, output: known(20) } })] });
