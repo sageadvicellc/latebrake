@@ -78,7 +78,8 @@ export interface TraceState {
   /** The time of the last write or reaction, by the clock of the store. Retention counts from it, and never from a time that an engine log gave. */
   writtenAt: number;
   feeds: Feed[];
-  /** What the importers dropped, as the largest value that any record gave. */
+  /** What the importers dropped: the latest value of each feed, added over the feeds. `droppedBy` holds the latest value of each feed. A hole between two reads is not shown. */
+  droppedBy: Map<string, { readonly skippedLines: number; readonly truncatedCalls: number; readonly truncatedTools: number }>;
   skippedLines: number;
   truncatedCalls: number;
   truncatedTools: number;

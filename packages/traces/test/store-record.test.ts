@@ -493,16 +493,33 @@ test('the optional fields follow the same rule: the first output time and the le
   assert.deepEqual(store.feed.record(input({ calls: [call('c1', { firstOutputAt: null, reasoningChars: null })] })), wrote({ trace: 't-session-1', duplicates: 1 }));
 });
 
-test('what an importer dropped is in the header, grows to the largest value that a record gave, and is never summed twice', () => {
+test('what an importer dropped is in the header as the latest value of each feed, added over the feeds, so a complete read after a half-written one shows none', () => {
   const { store } = made();
   const trace = recorded(store, { skippedLines: 3, truncatedCalls: 2, truncatedTools: 1 });
+  const header = () => { const raw = lines(store, trace).facts[0] as Record<string, unknown>; return [raw['skippedLines'], raw['truncatedCalls'], raw['truncatedTools']]; };
+  assert.deepEqual(header(), [3, 2, 1]);
   store.feed.record(input({ skippedLines: 3, truncatedCalls: 2, truncatedTools: 1 }));
+  assert.deepEqual(header(), [3, 2, 1], 'the same read twice is not summed');
   store.feed.record(input({ skippedLines: 1, truncatedCalls: 5, truncatedTools: 0 }));
-  const header = JSON.parse(lines(store, trace).facts[0] ? JSON.stringify(lines(store, trace).facts[0]) : '{}') as Record<string, unknown>;
-  assert.deepEqual([header['skippedLines'], header['truncatedCalls'], header['truncatedTools']], [3, 5, 1]);
+  assert.deepEqual(header(), [1, 5, 0], 'the latest read of the feed counts');
+  store.feed.record(input({ skippedLines: 0, truncatedCalls: 0, truncatedTools: 0 }));
+  assert.deepEqual(header(), [0, 0, 0], 'a complete read after a half-written one shows none');
   const view = store.person.readTrace(trace);
   assert.ok(view.ok);
-  assert.deepEqual([view.value.skippedLines, view.value.truncatedCalls, view.value.truncatedTools], [3, 5, 1]);
+  assert.deepEqual([view.value.skippedLines, view.value.truncatedCalls, view.value.truncatedTools], [0, 0, 0]);
+});
+
+test('the feeds are counted apart and added: the latest value of each feed, where a feed is the first feed of a record', () => {
+  const { store } = made();
+  const trace = recorded(store, { feeds: ['engine-log'], skippedLines: 3, truncatedCalls: 1, truncatedTools: 0 });
+  store.feed.record(input({ feeds: ['command'], calls: [call('c9')], skippedLines: 4, truncatedCalls: 0, truncatedTools: 2 }));
+  const view = store.person.readTrace(trace);
+  assert.ok(view.ok);
+  assert.deepEqual([view.value.skippedLines, view.value.truncatedCalls, view.value.truncatedTools], [7, 1, 2]);
+  store.feed.record(input({ feeds: ['engine-log', 'codex-stream'], skippedLines: 1, truncatedCalls: 0, truncatedTools: 0 }));
+  const after = store.person.readTrace(trace);
+  assert.ok(after.ok);
+  assert.deepEqual([after.value.skippedLines, after.value.truncatedCalls, after.value.truncatedTools], [5, 0, 2], 'a feed that joins is still the engine log');
 });
 
 test('the counts of a record are whole numbers, and a record without them is refused', () => {

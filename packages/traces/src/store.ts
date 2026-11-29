@@ -251,11 +251,14 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       /** A time of a feed that gives an event its time is kept in the range from 0 to five minutes after the clock, so no engine log can make a trace live longer or sort it into the future. The times of the call itself stay as the feed gave them. */
       const clampTime = (time: number): number => Math.min(Math.max(time, 0), at0 + FUTURE_MS);
       const draft: TraceState = existing ?? {
-        id, engine: input.engine, harness: input.harness, session: input.session, run: input.run, route: input.route, createdAt: at0, writtenAt: at0, feeds: [], skippedLines: 0, truncatedCalls: 0, truncatedTools: 0, events: [], texts: [], writes: new Map(),
+        id, engine: input.engine, harness: input.harness, session: input.session, run: input.run, route: input.route, createdAt: at0, writtenAt: at0, feeds: [], droppedBy: new Map(), skippedLines: 0, truncatedCalls: 0, truncatedTools: 0, events: [], texts: [], writes: new Map(),
         nextSeq: 1, nextTextSeq: 1, pinned: false, textDeleted: false, eventBytes: 0, textBytes: 0,
       };
       const feeds = [...new Set([...draft.feeds, ...input.feeds])];
-      const dropped = { skippedLines: Math.max(draft.skippedLines, input.skippedLines), truncatedCalls: Math.max(draft.truncatedCalls, input.truncatedCalls), truncatedTools: Math.max(draft.truncatedTools, input.truncatedTools) };
+      // What an importer dropped: the latest value of each feed, where the feed of a record is its first feed, added over the feeds. A complete read after a half-written one therefore shows none.
+      const droppedBy = new Map(draft.droppedBy).set(input.feeds[0] ?? 'engine-log', { skippedLines: input.skippedLines, truncatedCalls: input.truncatedCalls, truncatedTools: input.truncatedTools });
+      const dropped = { skippedLines: 0, truncatedCalls: 0, truncatedTools: 0 };
+      for (const each of droppedBy.values()) { dropped.skippedLines += each.skippedLines; dropped.truncatedCalls += each.truncatedCalls; dropped.truncatedTools += each.truncatedTools; }
       const headerChanged = feeds.length !== draft.feeds.length || dropped.skippedLines !== draft.skippedLines || dropped.truncatedCalls !== draft.truncatedCalls || dropped.truncatedTools !== draft.truncatedTools;
       const events: StoredEvent[] = [], texts: TextRecord[] = [], writes = new Map<string, number>();
       let seq = draft.nextSeq, textSeq = draft.nextTextSeq, duplicates = 0, skippedDeleted = 0, orphanTools = 0, eventBytes = 0, textBytes = 0;
@@ -443,6 +446,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       if (room.reclaim) expire(id);
       const before = existing === undefined ? 0 : bytesOf(draft);
       draft.feeds = feeds;
+      draft.droppedBy = droppedBy;
       Object.assign(draft, dropped);
       if (events.length > 0 || replacements.size > 0) draft.writtenAt = at0;
       for (const [number, event] of replacements) draft.events[number - 1] = event;
