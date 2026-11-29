@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gap, known } from '../src/known.js';
+import { redact } from '../src/redact.js';
 import { call, DAY, input, made, recorded, START, tool, wrote } from './store-support.js';
 import { MAX_STORE_BYTES } from '../src/vocab.js';
 import { DEFAULT_CAPS } from '../src/store.js';
@@ -649,4 +650,41 @@ test('a clear that has to drop tombstones adds up what it dropped', () => {
   recorded(store, { session: 'sa', calls: [call('1'), call('2'), call('3')] });
   recorded(store, { session: 'sb', calls: [call('1'), call('2')] });
   assert.deepEqual(store.person.clear(), { ok: true, value: { removed: 2, tombstonesDropped: 3 } });
+});
+
+/** A redactor that works for the first `good` calls of it, and then does what the test says. */
+const failing = (good: number, how: 'throw' | 'garbage') => {
+  let used = 0;
+  return ((text: string, options?: Parameters<typeof redact>[1]) => {
+    used += 1;
+    if (used <= good) return redact(text, options);
+    if (how === 'throw') throw new RangeError('stack');
+    return { text: 5, counts: undefined, total: 0 } as unknown as ReturnType<typeof redact>;
+  }) as typeof redact;
+};
+
+test('a failure of the pass at the fourth call of the list is a refusal that names that call, and nothing is written', () => {
+  const calls = ['c1', 'c2', 'c3', 'c4', 'c5'].map(key => call(key, { response: gap('not_in_feed') }));
+  // One text is redacted for each call, so the fourth call is the fourth use of the pass.
+  const { store } = made({ redactor: failing(3, 'throw') });
+  assert.deepEqual(store.feed.record(input({ calls })), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'calls', index: 3 });
+  assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
+});
+
+test('a failure of the pass in the list of tool calls is a refusal that names the tool call, and nothing is written', () => {
+  const { store } = made({ toolDetail: 'full', redactor: failing(2, 'throw') });
+  const done = store.feed.record(input({ calls: [call('c1', { prompt: gap('not_in_feed'), response: gap('not_in_feed') })], tools: [tool({ name: 'Read' }), tool({ name: 'Write' })] }));
+  assert.deepEqual(done, { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'tools', index: 0 });
+  assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
+});
+
+test('any other failure inside a record is GAUGE_TRACE_INTERNAL, not an invalid record, in the calls, in the tools, and at the fourth call, and nothing is written', () => {
+  const calls = ['c1', 'c2', 'c3', 'c4', 'c5'].map(key => call(key, { response: gap('not_in_feed') }));
+  const inCalls = made({ redactor: failing(3, 'garbage') });
+  assert.deepEqual(inCalls.store.feed.record(input({ calls })), { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: 'calls', index: 3 });
+  const first = made({ redactor: failing(0, 'garbage') });
+  assert.deepEqual(first.store.feed.record(input()), { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: 'calls', index: 0 });
+  const inTools = made({ toolDetail: 'full', redactor: failing(2, 'garbage') });
+  assert.deepEqual(inTools.store.feed.record(input({ calls: [call('c1', { prompt: gap('not_in_feed'), response: gap('not_in_feed') })], tools: [tool({ name: 'Read' })] })), { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: 'tools', index: 0 });
+  for (const each of [inCalls, first, inTools]) assert.deepEqual(each.store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
 });

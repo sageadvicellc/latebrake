@@ -52,7 +52,10 @@ export interface TraceStoreOptions {
   /** The home folders of this computer, which the redaction pass hides. */
   readonly homes?: readonly string[];
   readonly caps?: Partial<Caps>;
-  /** The redaction pass. A test gives one that throws, to prove that a failure of the pass is a coded refusal. */
+  /**
+   * The redaction pass.
+   * @internal A test gives one that throws or misbehaves, to prove the coded refusals of a failure. It is not a setting: a real caller leaves it out.
+   */
   readonly redactor?: typeof redact;
 }
 
@@ -84,7 +87,13 @@ export interface Recorded {
   /** True when tracing is off, so nothing was written. */
   readonly off: boolean;
 }
-export type RecordAnswer = { readonly ok: true; readonly value: Recorded } | RecordRefusal | StoreFull;
+export type StoreFault = { readonly ok: false; readonly code: 'GAUGE_TRACE_INTERNAL'; readonly reason: 'calls' | 'tools'; readonly index: number };
+export type RecordAnswer = { readonly ok: true; readonly value: Recorded } | RecordRefusal | StoreFull | StoreFault;
+
+/** What the pass of redaction threw, kept as the cause. */
+class RedactionFailure extends Error {
+  constructor(readonly redactionCause: unknown) { super('the redaction pass failed'); }
+}
 
 export interface PersonStatus extends Settings {
   readonly traces: number;
@@ -176,7 +185,11 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
   if (typeof settings.enabled !== 'boolean' || typeof settings.captureText !== 'boolean' || !isToolDetail(settings.toolDetail) || !checkRetention(settings.retentionDays).ok) throw new TypeError('traces: a setting of the store is not of its kind');
   const caps = readCaps(options.caps);
   const homes = options.homes ?? [];
-  const redactor = options.redactor ?? redact;
+  const rawRedactor = options.redactor ?? redact;
+  /** The pass, where a throw of it is a `RedactionFailure`, so that a failure of the pass is told from any other fault of the writer. */
+  const redactor: typeof redact = (text, opts) => {
+    try { return rawRedactor(text, opts); } catch (cause) { throw new RedactionFailure(cause); }
+  };
   const traces = new Map<string, TraceState>();
   /** The write ids of the traces that the person deleted, by engine and trace. A feed that writes a deleted call again is skipped. Expiry leaves none. */
   const tombstones = new Tombstones(caps.tombstones);
@@ -429,9 +442,10 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
         writes.set(write, number);
         push({ kind: 'tool', seq: number, write, at, call: owner ?? null, category: tool.category, name, input: inputMark, output: outputMark, redactions: counts } satisfies ToolEvent);
       }
-      } catch {
-        // The pass of redaction or a check of the writer failed on this item. Nothing was written, since the store changes only below.
-        return { ok: false, code: 'GAUGE_TRACE_INVALID', reason: where.part, index: where.index };
+      } catch (cause) {
+        // Nothing was written, since the store changes only below. A failure of the pass of redaction is an invalid record; any other fault is the store's own.
+        if (cause instanceof RedactionFailure) return { ok: false, code: 'GAUGE_TRACE_INVALID', reason: where.part, index: where.index };
+        return { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: where.part, index: where.index };
       }
       const counts = { updated, conflicting, skippedDeleted, orphanTools, off: false };
       // Nothing was written and there is no trace: no trace is made, and none is named.

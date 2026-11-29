@@ -78,6 +78,7 @@ const ENTRIES = [
   { code: 'GAUGE_TRACE_UNKNOWN', meaning: 'No trace has that id, or none that this Gauge may read.' },
   { code: 'GAUGE_TRACE_SECRET_FOUND', meaning: 'An id of a trace record holds what looks like a secret, so nothing was written.' },
   { code: 'GAUGE_TRACE_STORE_FULL', meaning: 'The trace store is at a cap, so nothing more was written. The reason says which cap.' },
+  { code: 'GAUGE_TRACE_INTERNAL', meaning: 'The trace store failed on a record for a reason of its own, so nothing was written. This is a fault in Latebrake.' },
 ] as const;
 
 /** A Gauge refusal code. */
