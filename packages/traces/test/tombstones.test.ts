@@ -70,3 +70,36 @@ test('a trace that is buried whole again is not told as one that lost ids', () =
   tombs.bury('e', 't-a', ids(1, 3));
   assert.equal(tombs.takeLost('e', 't-a'), false);
 });
+
+test('a trace that is buried again drops the sorted copy that a lookup made of its old ids, so no lookup answers from an old copy', () => {
+  const tombs = new Tombstones(3);
+  tombs.bury('e', 't-a', ids(1, 4));
+  assert.equal(tombs.has('e', 't-a', id(1)), true, 'the lookup makes a sorted copy');
+  tombs.bury('e', 't-a', ids(4, 7));
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map(n => tombs.has('e', 't-a', id(n))), [false, false, false, true, true, true]);
+});
+
+test('lookups in more traces than the sorted copies that are kept are right, and an evicted trace that is buried again is looked up in its new ids', () => {
+  const tombs = new Tombstones(1_000);
+  for (let n = 0; n < 20; n += 1) tombs.bury('e', `t-${n}`, ids(n * 10, n * 10 + 3));
+  for (let round = 0; round < 3; round += 1) for (let n = 0; n < 20; n += 1) {
+    assert.equal(tombs.has('e', `t-${n}`, id(n * 10 + 2)), true, `t-${n}`);
+    assert.equal(tombs.has('e', `t-${n}`, id(n * 10 + 3)), false, `t-${n}`);
+  }
+  const small = new Tombstones(4);
+  small.bury('e', 't-a', ids(1, 4));
+  assert.equal(small.has('e', 't-a', id(1)), true);
+  small.bury('e', 't-b', ids(10, 14));
+  assert.equal(small.has('e', 't-a', id(1)), false, 'a was evicted');
+  small.bury('e', 't-a', ids(20, 22));
+  assert.deepEqual([1, 2, 20, 21].map(n => small.has('e', 't-a', id(n))), [false, false, true, true]);
+});
+
+test('a trace that is buried again over its own ids counts each id once', () => {
+  const tombs = new Tombstones(100);
+  tombs.bury('e', 't-a', ids(1, 4));
+  tombs.bury('e', 't-a', ids(2, 5));
+  assert.equal(tombs.size, 4);
+  assert.deepEqual(tombs.bury('e', 't-a', ids(1, 6)), { dropped: 0, traces: [] });
+  assert.equal(tombs.size, 5);
+});

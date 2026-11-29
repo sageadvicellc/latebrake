@@ -142,3 +142,39 @@ test('a reaction is possible on a trace that was filled by one record, and the r
   const reacted = store.person.react({ trace: 't-session-1', call: 1, emoji: '☺️' });
   assert.ok(reacted.ok, JSON.stringify(reacted));
 });
+
+test('the events that a trace may hold are shared by the new tool calls of a call that is stored, and by nothing else: each takes one', () => {
+  const { store } = made({ caps: { traceEvents: 6 } });
+  assert.ok(store.feed.record(input({ calls: [call('c1')] })).ok);
+  const done = value(store.feed.record(input({ calls: [call('c1')], tools: Array.from({ length: 20 }, () => tool({ call: 'c1' })) })));
+  assert.equal(done.written, 5);
+  assert.equal(done.truncatedTools, 15);
+  assert.equal(value(store.person.readTrace('t-session-1')).tools.length, 5);
+});
+
+test('the new tool calls of a call that is stored are taken from the newest back: the ones that stay are the newest', () => {
+  const { store } = made({ caps: { traceBytes: 12_000 } });
+  assert.ok(store.feed.record(input({ calls: [call('c1')] })).ok);
+  const tools = Array.from({ length: 100 }, (_, index) => tool({ call: 'c1', at: START + 10_000 + index }));
+  const done = value(store.feed.record(input({ calls: [call('c1')], tools })));
+  assert.ok(done.written > 5 && done.written < 100);
+  const ats = value(store.person.readTrace('t-session-1')).tools.map(item => item.at);
+  assert.deepEqual(ats, Array.from({ length: done.written }, (_, index) => START + 10_000 + 100 - done.written + index));
+});
+
+test('copies of calls that are stored and have not changed ask for no room: a log that comes again with new calls after it is written whole when the new calls fit', () => {
+  const count = 200, extra = 50;
+  const calls = (to: number) => Array.from({ length: to }, (_, index) => call(`c${index}`, { startedAt: known(START + index), endedAt: known(START + index + 1) }));
+  const probe = made();
+  assert.ok(probe.store.feed.record(input({ calls: calls(count) })).ok);
+  const stored = factBytes(probe.store, 't-session-1');
+  // The room that is left for the new calls is the room of `extra` of them and a little more, which is less than what a reserve for every copy would take.
+  const target = Math.ceil(extra * 740) + 500;
+  const cap = Math.ceil(((stored + target) * 16) / 15);
+  const { store } = made({ caps: { traceBytes: cap } });
+  assert.ok(store.feed.record(input({ calls: calls(count) })).ok);
+  const done = value(store.feed.record(input({ calls: calls(count + extra) })));
+  assert.equal(done.duplicates, count);
+  assert.equal(done.truncatedCalls, 0, `the new calls fit: ${JSON.stringify(done)}`);
+  assert.equal(done.written, extra);
+});
