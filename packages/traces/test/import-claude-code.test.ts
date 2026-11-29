@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { importClaudeCode } from '../src/import-claude-code.js';
 import { gap, known } from '../src/known.js';
 import { fixture, identityIn } from './support.js';
+import { made } from './store-support.js';
 
 const at = (iso: string): number => Date.parse(iso);
 const log = fixture('claude-code.jsonl');
@@ -175,4 +176,35 @@ test('a reply that was cut by the line cap in the middle of the log is a gap and
   assert.ok(result.ok);
   assert.deepEqual(result.calls[0]?.response, gap('malformed'));
   assert.deepEqual(result.calls[0]?.prompt, known('prompt'));
+});
+
+test('a call whose id is longer than the store allows is skipped and counted, and the record is still accepted', () => {
+  const text = [user('prompt'), reply('x'.repeat(300), 'too long an id'), reply('m2', 'fine')].join('\n');
+  const result = importClaudeCode(text);
+  assert.ok(result.ok);
+  assert.deepEqual(result.calls.map(item => item.key), ['m2']);
+  assert.equal(result.malformed, 1);
+  const { store } = made();
+  const done = store.feed.record({ engine: 'claude-code', harness: 'plain-harness', session: 'session-1', run: 'run-1', route: 'A', feeds: result.feeds, calls: result.calls, tools: result.tools, skippedLines: result.malformed, truncatedCalls: result.truncatedCalls, truncatedTools: result.truncatedTools });
+  assert.equal(done.ok, true);
+});
+
+test('a log with 100,001 tool calls is cut to the 100,000 newest, says so, and the record is accepted', () => {
+  const lines = [user('prompt')];
+  for (let n = 0; n < 100_001; n += 1) lines.push(line({ type: 'assistant', requestId: 'r', timestamp: '2026-11-20T10:00:05.000Z', message: { id: 'm1', model: 'claude-haiku-5-5', content: [{ type: 'tool_use', id: `t${n}`, name: 'Read', input: {} }], usage: { input_tokens: 1, output_tokens: 2 } } }));
+  const result = importClaudeCode(lines.join('\n'));
+  assert.ok(result.ok);
+  assert.equal(result.calls.length, 1);
+  assert.equal(result.tools.length, 100_000);
+  assert.equal(result.truncatedTools, 1);
+  const { store } = made({ caps: { traceBytes: 1024 * 1024 * 1024, storeBytes: 1024 * 1024 * 1024 } });
+  const done = store.feed.record({ engine: 'claude-code', harness: 'plain-harness', session: 'session-1', run: 'run-1', route: 'A', feeds: result.feeds, calls: result.calls, tools: result.tools, skippedLines: 0, truncatedCalls: 0, truncatedTools: result.truncatedTools });
+  assert.equal(done.ok, true);
+});
+
+test('a time in the log that the store cannot hold is a gap, and the record is accepted', () => {
+  const text = [user('prompt'), line({ type: 'assistant', requestId: 'r', timestamp: '0001-01-01T00:00:00Z', message: { id: 'm1', model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'x' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 2 } } })].join('\n');
+  const result = importClaudeCode(text);
+  assert.ok(result.ok);
+  assert.deepEqual(result.calls[0]?.endedAt, gap('malformed'));
 });

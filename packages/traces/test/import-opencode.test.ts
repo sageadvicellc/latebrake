@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { importOpenCode } from '../src/import-opencode.js';
 import { gap, known } from '../src/known.js';
 import { fixture, identityIn } from './support.js';
+import { made } from './store-support.js';
 
 const base = Date.parse('2026-11-20T12:00:00.000Z');
 const session = fixture('opencode-export.json');
@@ -122,4 +123,17 @@ test('a hostile session does not reach a prototype, and a message that is not a 
   assert.equal(result.malformed, 1);
   assert.deepEqual(result.calls[0]?.tokens.input, gap('not_reported'));
   assert.deepEqual(result.calls[0]?.tokens.output, known(1));
+});
+
+test('a time in the session that the store cannot hold is a gap, and the record is accepted', () => {
+  const copy = JSON.parse(session) as { messages: { info: { time: Record<string, number> } }[] };
+  copy.messages[1]!.info.time['completed'] = 9e15;
+  copy.messages[1]!.info.time['created'] = -5;
+  const result = importOpenCode(JSON.stringify(copy));
+  assert.ok(result.ok);
+  assert.deepEqual(result.calls[0]?.endedAt, gap('malformed'));
+  assert.deepEqual(result.calls[0]?.startedAt, gap('malformed'));
+  const { store } = made();
+  const done = store.feed.record({ engine: 'opencode', harness: 'plain-harness', session: 'session-1', run: 'run-1', route: 'A', feeds: result.feeds, calls: result.calls, tools: result.tools, skippedLines: 0, truncatedCalls: 0, truncatedTools: 0 });
+  assert.equal(done.ok, true);
 });

@@ -1,8 +1,8 @@
 import { gap, known, type Known } from './known.js';
 import type { CallInput, ImportOptions, ImportResult, ToolInput } from './feed.js';
-import { LOST_LINE, checkLog, count, epochMs, isObj, isoMs, jsonLines, limitRecord, list, modelName, obj, own, readOptions, str, type Obj } from './feed-read.js';
+import { LOST_LINE, checkLog, count, epochMs, isObj, isoMs, jsonLines, limitRecord, list, modelName, obj, own, readOptions, str, usableKey, type Obj } from './feed-read.js';
 import { categoryOf, toolName } from './tools.js';
-import type { Feed, Outcome } from './vocab.js';
+import { MAX_TIME_MS, type Feed, type Outcome } from './vocab.js';
 
 /**
  * The Codex importer. Codex has two feeds, and the importer reads both. The rollout log, `~/.codex/sessions/<yyyy>/<mm>/<dd>/rollout-<time>-<id>.jsonl`, holds the prompt, the reply, the model, the tokens, and the times, and it holds no outcome
@@ -90,7 +90,7 @@ export function importCodex(input: { readonly rollout: string; readonly stream?:
   let model: unknown, session: string | undefined;
 
   const open = (id: string | undefined, start: Known<number>): Turn => {
-    const turn: Turn = { id: id ?? `turn-${turns.length + 1}`, start, cursor: start, prompt: null, ttft: undefined, aborted: false, lost: false, replies: [], replyEnd: undefined, tools: [], calls: [] };
+    const turn: Turn = { id: id !== undefined && usableKey(id) && id.length <= 200 ? id : `turn-${turns.length + 1}`, start, cursor: start, prompt: null, ttft: undefined, aborted: false, lost: false, replies: [], replyEnd: undefined, tools: [], calls: [] };
     turns.push(turn);
     state.current = turn;
     return turn;
@@ -124,7 +124,7 @@ export function importCodex(input: { readonly rollout: string; readonly stream?:
       if (kind === 'task_started') {
         if (state.current !== null) close(state.current, time);
         const seconds = own(payload, 'started_at');
-        open(str(payload, 'turn_id'), typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0 ? known(Math.round(seconds * 1000)) : gap('not_in_feed'));
+        open(str(payload, 'turn_id'), typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0 ? (Math.round(seconds * 1000) <= MAX_TIME_MS ? known(Math.round(seconds * 1000)) : gap('malformed')) : gap('not_in_feed'));
       } else if (kind === 'item_completed') {
         const turn = ensure(str(payload, 'turn_id'));
         const item = obj(payload, 'item'), itemType = str(item, 'type');
@@ -193,7 +193,7 @@ export function importCodex(input: { readonly rollout: string; readonly stream?:
         },
         startedAt: start,
         endedAt: draft.endedAt,
-        firstOutputAt: first && turn.ttft !== undefined && start.known ? start.value + turn.ttft : null,
+        firstOutputAt: first && turn.ttft !== undefined && start.known && start.value + turn.ttft <= MAX_TIME_MS ? start.value + turn.ttft : null,
         outcome: place === turn.calls.length - 1 ? outcomeOf(turn, index) : known('completed'),
         prompt: !captureText ? gap('text_off') : turn.lost ? gap('malformed') : turn.prompt === null ? gap('not_in_feed') : known(turn.prompt),
         response: !captureText ? gap('text_off') : turn.lost ? gap('malformed') : known(draft.response),

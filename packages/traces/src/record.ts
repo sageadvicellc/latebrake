@@ -5,7 +5,7 @@ import { hasExactly, plainRecord } from '../../relay/src/read.js';
 import { gap, known, type Known } from './known.js';
 import type { CallInput, ToolInput } from './feed.js';
 import type { TokenCounts } from './model-call.js';
-import { FEEDS, MAX_CALLS_PER_RECORD, MAX_TOOLS_PER_RECORD, isFeed, isGapReason, isOutcome, isRoute, isToolCategory, type Feed, type InvalidReason, type Outcome, type Route } from './vocab.js';
+import { FEEDS, MAX_CALLS_PER_RECORD, MAX_KEY_LENGTH, MAX_TIME_MS, MAX_TOOLS_PER_RECORD, isFeed, isGapReason, isOutcome, isRoute, isToolCategory, type Feed, type InvalidReason, type Outcome, type Route } from './vocab.js';
 
 /**
  * The record that a feed gives to the writer of the store: the ids of one session, the route, the feeds, and the calls and tool calls. It is read from own data properties, once, into a new frozen value, so a feed that changes
@@ -31,12 +31,11 @@ export type RecordRefusal =
   | { readonly ok: false; readonly code: 'GAUGE_TRACE_INVALID'; readonly reason: InvalidReason; /** For the reasons `calls` and `tools`: the place in the list of the first item that is wrong. */ readonly index?: number }
   | { readonly ok: false; readonly code: 'GAUGE_TRACE_SECRET_FOUND'; readonly reason: 'engine' | 'harness' | 'session' | 'run' };
 
-const invalid = (reason: InvalidReason): RecordRefusal => ({ ok: false, code: 'GAUGE_TRACE_INVALID', reason });
+const invalid = (reason: InvalidReason, index?: number): RecordRefusal => (index === undefined ? { ok: false, code: 'GAUGE_TRACE_INVALID', reason } : { ok: false, code: 'GAUGE_TRACE_INVALID', reason, index });
 
 const HARNESS = /^[a-z0-9][a-z0-9-]{0,63}$/;
-/** The latest time that a date can hold, in milliseconds since the epoch (the last moment of year 9999). */
-const MAX_TIME = 253_402_300_799_999;
-const MAX_KEY = 256;
+const MAX_TIME = MAX_TIME_MS;
+const MAX_KEY = MAX_KEY_LENGTH;
 const MAX_TEXT_FIELD = 64 * 1024 * 1024;
 const MAX_NAME = 256;
 
@@ -123,17 +122,17 @@ export function checkRecord(value: unknown): { readonly ok: true; readonly value
   const callList = readList(fields.get('calls'), MAX_CALLS_PER_RECORD);
   if (callList === undefined) return invalid('calls');
   const calls: CallInput[] = [];
-  for (const item of callList) {
+  for (const [index, item] of callList.entries()) {
     const call = readCall(item);
-    if (call === undefined) return invalid('calls');
+    if (call === undefined) return invalid('calls', index);
     calls.push(call);
   }
   const toolList = readList(fields.get('tools'), MAX_TOOLS_PER_RECORD);
   if (toolList === undefined) return invalid('tools');
   const tools: ToolInput[] = [];
-  for (const item of toolList) {
+  for (const [index, item] of toolList.entries()) {
     const tool = readTool(item);
-    if (tool === undefined) return invalid('tools');
+    if (tool === undefined) return invalid('tools', index);
     tools.push(tool);
   }
   return { ok: true, value: Object.freeze({ engine, harness, session, run, route, feeds: Object.freeze([...(feedList as Feed[])]), calls: Object.freeze(calls), tools: Object.freeze(tools), skippedLines, truncatedCalls, truncatedTools }) };

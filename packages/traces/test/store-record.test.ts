@@ -510,3 +510,13 @@ test('the counts of a record are whole numbers, and a record without them is ref
   delete bare['skippedLines'];
   assert.deepEqual(store.feed.record(bare as never), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'request' });
 });
+
+test('a refusal of a list names the place of the first item that is wrong', () => {
+  const { store } = made();
+  assert.deepEqual(store.feed.record({ ...input(), calls: [call('a'), call('b'), { key: 'bad' } as never, call('d')] } as never), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'calls', index: 2 });
+  assert.deepEqual(store.feed.record({ ...input(), calls: [call('a'), call('x'.repeat(300))] } as never), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'calls', index: 1 });
+  assert.deepEqual(store.feed.record({ ...input(), tools: [tool(), tool(), { ...tool(), category: 'magic' }] } as never), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'tools', index: 2 });
+  assert.deepEqual(store.feed.record({ ...input(), calls: [call('a', { endedAt: known(9e15) })] } as never), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'calls', index: 0 });
+  assert.deepEqual(store.feed.record({ ...input(), calls: 'x' } as never), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'calls' });
+  assert.deepEqual(store.feed.record({ ...input(), tools: Array.from({ length: 100_001 }, () => tool()) } as never), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'tools' });
+});

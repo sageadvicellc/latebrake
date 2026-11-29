@@ -1,6 +1,6 @@
 import { gap, known, type Known } from './known.js';
 import type { CallInput, ImportOptions, ImportResult, ToolInput } from './feed.js';
-import { LOST_LINE, checkLog, count, isObj, isoMs, jsonLines, limitRecord, modelName, obj, own, readOptions, str, timeFrom, type Obj } from './feed-read.js';
+import { LOST_LINE, checkLog, count, isObj, isoMs, jsonLines, limitRecord, modelName, obj, own, readOptions, str, timeFrom, usableKey, type Obj } from './feed-read.js';
 import { categoryOf, toolName } from './tools.js';
 import type { Outcome } from './vocab.js';
 
@@ -83,7 +83,7 @@ export function importClaudeCode(text: string, options?: ImportOptions): ImportR
     } else if (type === 'assistant') {
       const message = obj(record, 'message');
       const id = str(message, 'id') ?? str(record, 'requestId') ?? str(record, 'uuid');
-      if (id === undefined) { malformed += 1; continue; }
+      if (id === undefined || !usableKey(id)) { malformed += 1; continue; }
       let group = groups.get(id);
       if (group === undefined) {
         group = { id, prompt, promptLost, requestId: str(record, 'requestId'), model: undefined, usage: undefined, stop: undefined, failed: false, texts: [], tools: [], lastTime: gap('not_in_feed'), textLost: false };

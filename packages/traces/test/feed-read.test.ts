@@ -83,3 +83,12 @@ test('the limit of a record keeps the newest calls and the newest tool calls, an
   assert.deepEqual(many.tools[0], { call: null });
   assert.deepEqual(limitRecord([], []), { calls: [], tools: [], truncatedCalls: 0, truncatedTools: 0 });
 });
+
+test('a time is kept only inside the range of the store: from 0 to the last moment of year 9999', () => {
+  assert.equal(isoMs('9999-12-31T23:59:59.999Z'), 253_402_300_799_999);
+  assert.equal(isoMs('0001-01-01T00:00:00Z'), undefined);
+  assert.equal(isoMs('1969-12-31T23:59:59Z'), undefined);
+  assert.equal(isoMs('1970-01-01T00:00:00Z'), 0);
+  assert.equal(epochMs(253_402_300_799_999), 253_402_300_799_999);
+  for (const bad of [253_402_300_800_000, 9e15, Number.MAX_SAFE_INTEGER]) assert.equal(epochMs(bad), undefined, String(bad));
+});

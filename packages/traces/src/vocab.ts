@@ -27,6 +27,10 @@ export const DEFAULT_PAGE = 50;
 export const MAX_PAGE = 200;
 /** The most model calls, and the most tool calls, that one record to the store may hold. */
 export const MAX_CALLS_PER_RECORD = 10_000;
+/** The latest time that the store holds, in milliseconds since the epoch: the last moment of year 9999. Every time that a feed gives is from 0 to this. */
+export const MAX_TIME_MS = 253_402_300_799_999;
+/** The longest key that a feed gives a call or a tool call, in characters. */
+export const MAX_KEY_LENGTH = 256;
 export const MAX_TOOLS_PER_RECORD = 100_000;
 
 /** How much of each tool call is kept. `categories` (the default) keeps the category only. `names` adds the name of the tool. `full` adds the arguments and the output, in the text file. */

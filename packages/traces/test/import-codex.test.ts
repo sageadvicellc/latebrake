@@ -178,3 +178,17 @@ test('a line of the rollout that was lost to the line cap leaves the prompt and 
   assert.deepEqual(result.calls[1]?.prompt, gap('malformed'));
   assert.deepEqual(result.calls[0]?.prompt, known('Reply with the single word: ok'));
 });
+
+test('a start time in seconds that the store cannot hold is a gap, and a first output that would pass the range is left out', () => {
+  const log = [
+    '{"timestamp":"2026-11-20T11:20:00.000Z","type":"turn_context","payload":{"turn_id":"t9","model":"gpt-6-luna"}}',
+    '{"timestamp":"2026-11-20T11:20:00.010Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t9","started_at":9000000000000}}',
+    '{"timestamp":"2026-11-20T11:20:00.100Z","type":"event_msg","payload":{"type":"token_usage_record","turn_id":"t9","usage":{"input_tokens":5,"output_tokens":6}}}',
+    '{"timestamp":"2026-11-20T11:20:03.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t9","time_to_first_token_ms":1000}}',
+  ].join('\n');
+  const result = imported({ rollout: log });
+  assert.deepEqual(result.calls[0]?.startedAt, gap('malformed'));
+  assert.equal(result.calls[0]?.firstOutputAt, null);
+  const edge = log.replace('9000000000000', '253402300799.999');
+  assert.equal(imported({ rollout: edge }).calls[0]?.firstOutputAt, null, 'the start plus the first output is past the last moment of year 9999');
+});

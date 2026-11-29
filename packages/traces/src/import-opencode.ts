@@ -1,6 +1,6 @@
 import { gap, known, type Known } from './known.js';
 import type { CallInput, ImportOptions, ImportResult, ToolInput } from './feed.js';
-import { checkLog, count, epochMs, isObj, jsonRecord, limitRecord, list, modelName, obj, own, readOptions, str, type Obj } from './feed-read.js';
+import { checkLog, count, epochMs, isObj, jsonRecord, limitRecord, list, modelName, obj, own, readOptions, str, usableKey, type Obj } from './feed-read.js';
 import { categoryOf, toolName } from './tools.js';
 import type { Outcome } from './vocab.js';
 
@@ -64,6 +64,7 @@ export function importOpenCode(text: string, options?: ImportOptions): ImportRes
       continue;
     }
     if (role !== 'assistant' || id === undefined) continue;
+    if (!usableKey(id)) { malformed += 1; continue; }
     const parent = str(info, 'parentID');
     const prompt = parent !== undefined && users.has(parent) ? users.get(parent) ?? null : lastUser;
     const time = obj(info, 'time'), tokens = obj(info, 'tokens');

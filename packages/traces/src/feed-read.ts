@@ -1,6 +1,6 @@
 import { gap, known, type Known } from './known.js';
 import { looksLikeSecret } from '../../gauge-manifest/src/secrets.js';
-import { MAX_CALLS_PER_RECORD, MAX_TOOLS_PER_RECORD, isToolDetail, type ToolDetail } from './vocab.js';
+import { MAX_CALLS_PER_RECORD, MAX_KEY_LENGTH, MAX_TIME_MS, MAX_TOOLS_PER_RECORD, isToolDetail, type ToolDetail } from './vocab.js';
 import type { ImportOptions } from './feed.js';
 
 /**
@@ -68,7 +68,7 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d
 export function isoMs(value: unknown): number | undefined {
   if (typeof value !== 'string' || !ISO.test(value)) return undefined;
   const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : undefined;
+  return Number.isFinite(ms) && ms >= 0 && ms <= MAX_TIME_MS ? ms : undefined;
 }
 
 /** A time that a feed gives in the field: absent is `not_in_feed`, and a value that is not a time is `malformed`. */
@@ -78,8 +78,11 @@ export function timeFrom(value: unknown, parse: (value: unknown) => number | und
   return ms === undefined ? gap('malformed') : known(ms);
 }
 
-/** A whole number of milliseconds since the epoch that a feed gives as a number. */
-export const epochMs = (value: unknown): number | undefined => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined);
+/** A whole number of milliseconds since the epoch that a feed gives as a number, from 0 to the last moment of year 9999. */
+export const epochMs = (value: unknown): number | undefined => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_TIME_MS ? value : undefined);
+
+/** True when an id that a log gives can be the key of a call in the store: 1 to 256 characters. */
+export const usableKey = (value: string): boolean => value.length >= 1 && value.length <= MAX_KEY_LENGTH;
 
 /**
  * A count in a record of counts. No record is `not_in_feed`. A record with no such key, or a null, is `not_reported`: the engine has the figure and gave no value. Anything that is not a whole number of 0 or more is `malformed`.
