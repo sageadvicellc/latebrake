@@ -220,3 +220,26 @@ test('a Gauge that tries to change what it was given is stopped, and the next re
   assert.equal(JSON.stringify(value(store.person.readTrace('t-cc-1'))), before);
   assert.equal(JSON.stringify(value(gauge.readTrace('t-cc-1'))), before);
 });
+
+test('only the answer { ok: true } is a grant: every other answer of the check, and a throw, is a refusal for every call', () => {
+  const { store } = seeded();
+  const answers: [string, () => unknown][] = [
+    ["{ ok: 'true' }", () => ({ ok: 'true' })], ['{ ok: 1 }', () => ({ ok: 1 })], ['{ ok: [] }', () => ({ ok: [] })], ['{ ok: {} }', () => ({ ok: {} })], ['{ ok: "yes", reason: "x" }', () => ({ ok: 'yes', reason: 'x' })],
+    ['{}', () => ({})], ['undefined', () => undefined], ['null', () => null], ['true', () => true], ['1', () => 1], ['a string', () => 'ok'], ['a promise', () => Promise.resolve({ ok: true })], ['a throw', () => { throw new Error('down'); }],
+  ];
+  for (const [name, answer] of answers) {
+    const gauge = store.gauge({ engines: ['claude-code', 'codex'], check: answer as never });
+    const results = [gauge.listTraces({}), gauge.readTrace('t-cc-1'), gauge.readRun('run-1'), gauge.listKeystones({}), gauge.readText('t-cc-1', {}), gauge.status()];
+    for (const result of results) assert.deepEqual(result.ok === false && result.code, 'GAUGE_GRANT_MISSING', name);
+  }
+  const accepted = store.gauge({ engines: ['claude-code'], check: () => ({ ok: true }) });
+  assert.equal(accepted.listTraces({}).ok, true);
+});
+
+test('a getter on the answer of the check is read once, and an answer whose ok changes between reads cannot grant', () => {
+  const { store } = seeded();
+  let reads = 0;
+  const gauge = store.gauge({ engines: ['claude-code'], check: () => ({ get ok() { reads += 1; return reads > 1; } }) });
+  assert.equal(gauge.readTrace('t-cc-1').ok, false);
+  assert.equal(reads, 1);
+});
