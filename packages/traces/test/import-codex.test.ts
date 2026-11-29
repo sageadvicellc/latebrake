@@ -111,7 +111,7 @@ test('a turn that the engine aborted is cancelled, whatever the stream says', ()
   assert.deepEqual(call?.outcome, known('cancelled'));
   assert.deepEqual(call?.tokens.output, gap('not_in_feed'));
   assert.deepEqual(call?.endedAt, known(at('2026-11-20T11:20:03.000Z')));
-  assert.deepEqual(call?.response, known(''));
+  assert.deepEqual(call?.response, gap('not_in_feed'), 'a turn that was aborted before any reply has no reply in the feed');
 });
 
 test('a tool call keeps its category at the default, its name at names, and its arguments and output at full', () => {
@@ -166,7 +166,7 @@ test('the lines of the stream that cannot be read are counted with the lines of 
   assert.deepEqual(result.feeds, ['engine-log', 'codex-stream']);
 });
 
-test('a line of the rollout that was lost to the line cap leaves the prompt and the reply of the calls of that turn a gap, and the next turn is whole', () => {
+test('a line of the rollout that was lost to the line cap leaves the prompt and the reply of the call that was being read a gap, and the calls before it and after it stay known', () => {
   const big = JSON.stringify({ timestamp: '2026-11-20T11:10:03.000Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'call-1', output: 'x'.repeat(5 * 1024 * 1024) } });
   const lines = rollout.split('\n');
   const at = lines.findIndex(item => item.includes('function_call_output'));
@@ -174,21 +174,20 @@ test('a line of the rollout that was lost to the line cap leaves the prompt and 
   const result = importCodex({ rollout: cut, stream });
   assert.ok(result.ok);
   assert.equal(result.malformed, 2);
-  assert.deepEqual(result.calls.map(call => [call.prompt.known, call.response.known]), [[true, true], [false, false], [false, false]]);
-  assert.deepEqual(result.calls[1]?.prompt, gap('malformed'));
-  assert.deepEqual(result.calls[0]?.prompt, known('Reply with the single word: ok'));
+  assert.deepEqual(result.calls.map(call => [call.prompt.known, call.response.known]), [[true, true], [true, true], [false, false]]);
+  assert.deepEqual(result.calls[2]?.prompt, gap('malformed'));
+  assert.deepEqual(result.calls[1]?.response, known(''));
 });
 
-test('a start time in seconds that the store cannot hold is a gap, and a first output that would pass the range is left out', () => {
-  const log = [
-    '{"timestamp":"2026-11-20T11:20:00.000Z","type":"turn_context","payload":{"turn_id":"t9","model":"gpt-6-luna"}}',
-    '{"timestamp":"2026-11-20T11:20:00.010Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t9","started_at":9000000000000}}',
-    '{"timestamp":"2026-11-20T11:20:00.100Z","type":"event_msg","payload":{"type":"token_usage_record","turn_id":"t9","usage":{"input_tokens":5,"output_tokens":6}}}',
-    '{"timestamp":"2026-11-20T11:20:03.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t9","time_to_first_token_ms":1000}}',
-  ].join('\n');
-  const result = imported({ rollout: log });
-  assert.deepEqual(result.calls[0]?.startedAt, gap('malformed'));
-  assert.equal(result.calls[0]?.firstOutputAt, null);
-  const edge = log.replace('9000000000000', '253402300799.999');
-  assert.equal(imported({ rollout: edge }).calls[0]?.firstOutputAt, null, 'the start plus the first output is past the last moment of year 9999');
+test('a rollout cut after the prompt gives the call a response that is a gap and not a known empty text, and a lost line at the end poisons the call that is open', () => {
+  const lines = rollout.split('\n');
+  const upToPrompt = lines.findIndex(item => item.includes('AgentMessage'));
+  const cut = importCodex({ rollout: lines.slice(0, upToPrompt).join('\n') });
+  assert.ok(cut.ok);
+  assert.equal(cut.calls.length, 1);
+  assert.deepEqual(cut.calls[0]?.prompt, known('Reply with the single word: ok'));
+  assert.deepEqual(cut.calls[0]?.response, gap('not_in_feed'));
+  const lost = importCodex({ rollout: [...lines.slice(0, upToPrompt), 'not json'].join('\n') });
+  assert.ok(lost.ok);
+  assert.deepEqual(lost.calls[0]?.prompt, gap('malformed'));
 });

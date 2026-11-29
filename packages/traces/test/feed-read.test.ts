@@ -13,9 +13,9 @@ test('own reads a key that the record has, and never one that it inherits', () =
   assert.equal(own(undefined, 'a'), undefined);
 });
 
-test('lines are read one at a time, a blank line is nothing, and each bad line is counted', () => {
+test('lines are read one at a time, a blank line is nothing, and each bad line is counted and left as a lost line in its place', () => {
   const result = jsonLines('{"a":1}\n\n   \nnot json\n[1,2]\n"text"\n{"b":2}\n{"c"');
-  assert.deepEqual(result.records, [{ a: 1 }, { b: 2 }]);
+  assert.deepEqual(result.records, [{ a: 1 }, LOST_LINE, LOST_LINE, LOST_LINE, { b: 2 }, LOST_LINE]);
   assert.equal(result.malformed, 4);
 });
 
@@ -96,4 +96,12 @@ test('a time is kept only inside the range of the store: from 0 to the last mome
 test('a model name that the redaction pass would change is malformed: an email, a home path, a token', () => {
   for (const bad of ['me@example.invalid', 'local:/home/fixture-owner/m.gguf', 'C:\\Users\\fixture-owner\\m']) assert.deepEqual(modelName(bad), gap('malformed'), bad);
   assert.deepEqual(modelName('local/gpt-oss-20b'), known('local/gpt-oss-20b'));
+});
+
+test('the lines past the most that an importer reads are counted, and each is a lost line', () => {
+  const text = Array.from({ length: 2_000_003 }, () => '{"a":1}').join('\n');
+  const result = jsonLines(text);
+  assert.equal(result.malformed, 3);
+  assert.equal(result.records.length, 2_000_003);
+  assert.deepEqual(result.records.slice(-4), [{ a: 1 }, LOST_LINE, LOST_LINE, LOST_LINE]);
 });

@@ -160,22 +160,49 @@ test('a log of more calls than a record may hold keeps the newest calls, and say
   assert.equal(result.truncatedCalls, 3);
 });
 
-test('a prompt that was lost to the line cap leaves the prompt of the calls after it a gap, until the next prompt of the person is read', () => {
+test('a lost line before the first line of a call leaves the prompt of that call a gap, and nothing else: the call before it and the call after it stay known', () => {
   const text = [user('the first prompt'), reply('m1', 'one'), tooLong, reply('m2', 'two'), reply('m3', 'three'), user('the second prompt'), reply('m4', 'four')].join('\n');
   const result = importClaudeCode(text);
   assert.ok(result.ok);
   assert.equal(result.malformed, 1);
-  assert.deepEqual(result.calls.map(item => item.prompt), [known('the first prompt'), gap('malformed'), gap('malformed'), known('the second prompt')]);
-  assert.deepEqual(result.calls[0]?.response, gap('malformed'), 'the line that was lost may have been a part of the reply that was open');
-  assert.deepEqual(result.calls.slice(1).map(item => item.response), [known('two'), known('three'), known('four')]);
+  assert.deepEqual(result.calls.map(item => item.prompt), [known('the first prompt'), gap('malformed'), known('the first prompt'), known('the second prompt')]);
+  assert.deepEqual(result.calls.map(item => item.response), [known('one'), known('two'), known('three'), known('four')]);
 });
 
-test('a reply that was cut by the line cap in the middle of the log is a gap and not a known reply', () => {
-  const text = [user('prompt'), reply('m1', 'start of a reply'), tooLong].join('\n');
+test('a lost line inside the lines of one reply leaves the reply of that call a gap, and the prompt and the neighbours stay known', () => {
+  const part = (text: string) => reply('m2', text);
+  const text = [user('p1'), reply('m1', 'one'), user('p2'), part('start'), tooLong, part('end'), reply('m3', 'three')].join('\n');
   const result = importClaudeCode(text);
+  assert.ok(result.ok);
+  assert.deepEqual(result.calls.map(item => item.response), [known('one'), gap('malformed'), known('three')]);
+  assert.deepEqual(result.calls.map(item => item.prompt), [known('p1'), known('p2'), known('p2')]);
+});
+
+test('a lost line before a prompt of the person leaves the reply before it a gap, since the line may have been the end of it', () => {
+  const text = [user('p1'), reply('m1', 'one'), reply('m0', 'zero'), tooLong, user('p2'), reply('m2', 'two')].join('\n');
+  const result = importClaudeCode(text);
+  assert.ok(result.ok);
+  assert.deepEqual(result.calls.map(item => item.response), [known('one'), gap('malformed'), known('two')]);
+  assert.deepEqual(result.calls.map(item => item.prompt), [known('p1'), known('p1'), known('p2')]);
+});
+
+test('a lost line at the end of the log leaves the reply that is open a gap: a reply that was cut by the line cap is not a known reply', () => {
+  const result = importClaudeCode([user('prompt'), reply('m1', 'start of a reply'), tooLong].join('\n'));
   assert.ok(result.ok);
   assert.deepEqual(result.calls[0]?.response, gap('malformed'));
   assert.deepEqual(result.calls[0]?.prompt, known('prompt'));
+});
+
+test('a line that is not JSON, and a line that is not a record, are lost lines in their place, as a line over the cap is', () => {
+  for (const bad of ['{"type":"assistant"', 'not json at all', '[1,2]', '"text"']) {
+    const before = importClaudeCode([user('p'), reply('m1', 'one'), bad, reply('m2', 'two')].join('\n'));
+    assert.ok(before.ok);
+    assert.deepEqual(before.calls.map(item => item.prompt), [known('p'), gap('malformed')], bad);
+    assert.deepEqual(before.calls.map(item => item.response), [known('one'), known('two')], bad);
+    const end = importClaudeCode([user('p'), reply('m1', 'one'), bad].join('\n'));
+    assert.ok(end.ok);
+    assert.deepEqual(end.calls[0]?.response, gap('malformed'), bad);
+  }
 });
 
 test('a call whose id is longer than the store allows is skipped and counted, and the record is still accepted', () => {

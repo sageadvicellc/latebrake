@@ -35,20 +35,21 @@ export function checkLog(text: unknown): { readonly ok: true; readonly text: str
   return { ok: true, text };
 }
 
-/** Reads JSON Lines. A blank line is nothing. A line that is not JSON, is not a record, or is over the line cap is counted as malformed. */
+/** Reads JSON Lines. A blank line is nothing. A line that is not JSON, is not a record, is over the line cap, or is past the most lines that an importer reads is counted as malformed. */
 export function jsonLines(text: string): { readonly records: Obj[]; readonly malformed: number } {
   const records: Obj[] = [];
   let malformed = 0, read = 0;
+  // A line that cannot be read is counted, and it is left in its place in the list as `LOST_LINE`, so that an importer can tell which text near it may be lost.
+  const lose = (): void => { malformed += 1; records.push(LOST_LINE); };
   for (const line of text.split('\n')) {
     if (line.trim() === '') continue;
     read += 1;
-    if (read > MAX_IMPORT_LINES) { malformed += 1; continue; }
-    if (line.length > MAX_LINE_CHARS) { malformed += 1; records.push(LOST_LINE); continue; }
+    if (read > MAX_IMPORT_LINES || line.length > MAX_LINE_CHARS) { lose(); continue; }
     try {
       const value: unknown = JSON.parse(line);
-      if (isObj(value)) records.push(value); else malformed += 1;
+      if (isObj(value)) records.push(value); else lose();
     } catch {
-      malformed += 1;
+      lose();
     }
   }
   return { records, malformed };

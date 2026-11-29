@@ -1,3 +1,6 @@
+this is not json at all
+{"type":"assistant"
+
 {"type":"session-owner","sessionId":"cc-fixture-session-0001","accountUuid":"00000000-0000-4000-8000-0000000000a1","organizationUuid":"00000000-0000-4000-8000-0000000000b2","timestamp":"2026-11-20T10:00:00.000Z"}
 {"type":"attachment","cwd":"/Users/fixture-user/work/demo","sessionId":"cc-fixture-session-0001","timestamp":"2026-11-20T10:00:00.100Z","attachment":{"type":"session_context","context":{"userEmail":"fixture.person@example.invalid"}}}
 {"type":"attachment","cwd":"/Users/fixture-user/work/demo","sessionId":"cc-fixture-session-0001","timestamp":"2026-11-20T10:00:00.200Z","attachment":{"type":"credential_org","organizationUuid":"00000000-0000-4000-8000-0000000000b2"}}
@@ -24,6 +27,3 @@
 {"type":"user","uuid":"uuid-12","parentUuid":"uuid-10","promptId":"p5","cwd":"/Users/fixture-user/work/demo","sessionId":"cc-fixture-session-0001","timestamp":"2026-11-20T10:00:30.000Z","message":{"role":"user","content":"One more."}}
 {"type":"assistant","uuid":"uuid-13","parentUuid":"uuid-11","requestId":"req_6","cwd":"/Users/fixture-user/work/demo","sessionId":"cc-fixture-session-0001","timestamp":"2026-11-20T10:00:31.000Z","message":{"id":"msg_6","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"Done."}]}}
 {"type":"cost-state","cwd":"/Users/fixture-user/work/demo","sessionId":"cc-fixture-session-0001","timestamp":"2026-11-20T10:00:31.100Z","cost":0.0012,"durations":{"api":842}}
-this is not json at all
-{"type":"assistant"
-

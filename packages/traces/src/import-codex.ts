@@ -28,6 +28,9 @@ interface Draft {
   readonly startedAt: Known<number>;
   readonly endedAt: Known<number>;
   readonly tools: readonly ToolDraft[];
+  readonly lost: boolean;
+  /** True when the call was closed with no usage record and no reply: the reply is not in the feed, and is not an empty reply. */
+  readonly cut: boolean;
   firstOutputAt: number | null;
 }
 interface Turn {
@@ -37,7 +40,7 @@ interface Turn {
   prompt: string | null;
   ttft: number | undefined;
   aborted: boolean;
-  /** True when a line of the rollout was lost to the line cap inside this turn, so its prompt or reply may be missing. */
+  /** True when a line of the rollout was lost while the next call of this turn was being read, so its prompt or reply may be missing. It is read by the call that it falls in, and no other. */
   lost: boolean;
   replies: string[];
   replyEnd: number | undefined;
@@ -98,7 +101,8 @@ export function importCodex(input: { readonly rollout: string; readonly stream?:
   const ensure = (id: string | undefined): Turn => state.current ?? open(id, gap('not_in_feed'));
   const finish = (turn: Turn, usage: Obj | undefined, time: number | undefined): void => {
     const endedAt: Known<number> = turn.replyEnd !== undefined ? known(turn.replyEnd) : time !== undefined ? known(time) : gap('not_in_feed');
-    turn.calls.push({ key: `${turn.id}:${turn.calls.length + 1}`, model, usage, response: turn.replies.join('\n'), startedAt: turn.cursor, endedAt, tools: turn.tools, firstOutputAt: null });
+    turn.calls.push({ key: `${turn.id}:${turn.calls.length + 1}`, model, usage, response: turn.replies.join('\n'), startedAt: turn.cursor, endedAt, tools: turn.tools, lost: turn.lost, cut: usage === undefined && turn.replies.length === 0, firstOutputAt: null });
+    turn.lost = false;
     if (endedAt.known) turn.cursor = endedAt;
     turn.replies = [];
     turn.replyEnd = undefined;
@@ -195,8 +199,8 @@ export function importCodex(input: { readonly rollout: string; readonly stream?:
         endedAt: draft.endedAt,
         firstOutputAt: first && turn.ttft !== undefined && start.known && start.value + turn.ttft <= MAX_TIME_MS ? start.value + turn.ttft : null,
         outcome: place === turn.calls.length - 1 ? outcomeOf(turn, index) : known('completed'),
-        prompt: !captureText ? gap('text_off') : turn.lost ? gap('malformed') : turn.prompt === null ? gap('not_in_feed') : known(turn.prompt),
-        response: !captureText ? gap('text_off') : turn.lost ? gap('malformed') : known(draft.response),
+        prompt: !captureText ? gap('text_off') : draft.lost ? gap('malformed') : turn.prompt === null ? gap('not_in_feed') : known(turn.prompt),
+        response: !captureText ? gap('text_off') : draft.lost ? gap('malformed') : draft.cut ? gap('not_in_feed') : known(draft.response),
         reasoningChars: null,
       });
       for (const tool of draft.tools) {
