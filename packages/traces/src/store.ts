@@ -174,6 +174,9 @@ function cutText(text: string): { readonly text: string; readonly cut: boolean }
   return { text: bytes.subarray(0, end).toString('utf8'), cut: true };
 }
 
+/** The key of the feed that a record speaks for: the engine log, whenever the record holds it (a joined stream is still the log of the engine), and else the feeds of the record in sorted order, so the order in the record does not matter. */
+const feedKey = (feeds: readonly string[]): string => (feeds.includes('engine-log') ? 'engine-log' : [...new Set(feeds)].sort().join('+'));
+
 const positive = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
 
 function readCaps(given: Partial<Caps> | undefined): Caps {
@@ -291,8 +294,8 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
         nextSeq: 1, nextTextSeq: 1, pinned: false, textDeleted: false, eventBytes: 0, textBytes: 0,
       };
       const feeds = [...new Set([...draft.feeds, ...input.feeds])];
-      // What an importer dropped: the latest value of each set of feeds, where the set of a record is its feeds in sorted order, added over the sets. A complete read after a half-written one therefore shows none.
-      const droppedBy = new Map(draft.droppedBy).set([...new Set(input.feeds)].sort().join('+'), { skippedLines: input.skippedLines, truncatedCalls: input.truncatedCalls, truncatedTools: input.truncatedTools });
+      // What an importer dropped: the latest value of each feed, where the feed of a record is the engine log when the record holds it, and else its feeds in sorted order, added over the feeds. A complete read after a half-written one therefore shows none.
+      const droppedBy = new Map(draft.droppedBy).set(feedKey(input.feeds), { skippedLines: input.skippedLines, truncatedCalls: input.truncatedCalls, truncatedTools: input.truncatedTools });
       const dropped = { skippedLines: 0, truncatedCalls: 0, truncatedTools: 0 };
       for (const each of droppedBy.values()) { dropped.skippedLines += each.skippedLines; dropped.truncatedCalls += each.truncatedCalls; dropped.truncatedTools += each.truncatedTools; }
       const headerChanged = feeds.length !== draft.feeds.length || dropped.skippedLines !== draft.skippedLines || dropped.truncatedCalls !== draft.truncatedCalls || dropped.truncatedTools !== draft.truncatedTools;

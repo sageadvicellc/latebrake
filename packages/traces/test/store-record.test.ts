@@ -805,14 +805,16 @@ test('a clear that drops tombstones names at most 20 of the traces that lost the
   assert.equal(done.tombstonesDroppedTraces.length, 20);
 });
 
-test('what an importer dropped is kept for the set of its feeds, whatever the order of the feeds in the record', () => {
+test('what an importer dropped is kept for the feed of the record, whatever the order of the feeds in it: a joined stream is still the engine log', () => {
   const { store } = made();
   recorded(store, { feeds: ['engine-log', 'codex-stream'], skippedLines: 2 });
   store.feed.record(input({ feeds: ['codex-stream', 'engine-log'], skippedLines: 1 }));
-  const view = value(store.person.readTrace('t-session-1'));
-  assert.equal(view.skippedLines, 1, 'the same set of feeds speaks again, and the latest value stands');
+  assert.equal(value(store.person.readTrace('t-session-1')).skippedLines, 1, 'the same feed speaks again, and the latest value stands');
   store.feed.record(input({ feeds: ['engine-log'], skippedLines: 4 }));
-  assert.equal(value(store.person.readTrace('t-session-1')).skippedLines, 5);
+  assert.equal(value(store.person.readTrace('t-session-1')).skippedLines, 4);
+  store.feed.record(input({ feeds: ['command', 'relay'] as never, skippedLines: 2 }));
+  store.feed.record(input({ feeds: ['relay', 'command'] as never, skippedLines: 3 }));
+  assert.equal(value(store.person.readTrace('t-session-1')).skippedLines, 7, 'two feeds that are not the engine log are one feed, in any order, and add to the engine log');
 });
 
 test('a record that has lost lines and no calls writes nothing and says how many lines were lost', () => {
