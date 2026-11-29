@@ -76,5 +76,5 @@ export function access(options: AccessOptions = {}): GaugeAccess & { readonly ch
 
 /** The answer of a record, with the counts that a test does not name at 0. */
 export const wrote = (over: Partial<Recorded> & { readonly trace: string | null }): { readonly ok: true; readonly value: Recorded } => ({
-  ok: true, value: { written: 0, duplicates: 0, updated: 0, conflicting: 0, skippedDeleted: 0, off: false, ...over },
+  ok: true, value: { written: 0, duplicates: 0, updated: 0, conflicting: 0, skippedDeleted: 0, orphanTools: 0, off: false, ...over },
 });

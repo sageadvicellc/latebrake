@@ -4,6 +4,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gap, known } from '../src/known.js';
 import { call, DAY, input, made, recorded, START, tool, wrote } from './store-support.js';
+import { MAX_STORE_BYTES } from '../src/vocab.js';
+import { DEFAULT_CAPS } from '../src/store.js';
+import { eventLine, lineBytes, type ToolEvent } from '../src/trace-state.js';
 
 const lines = (store: ReturnType<typeof made>['store'], trace: string) => {
   const raw = store.person.rawLines(trace);
@@ -184,7 +187,7 @@ test('a tool call keeps the call it belongs to, and a tool call with no call is 
   const { store } = made();
   const trace = recorded(store, { calls: [call('c1'), call('c2')], tools: [tool({ call: 'c2' }), tool({ call: null }), tool({ call: 'nothing-like-it' })] });
   const events = lines(store, trace).facts.slice(1);
-  assert.deepEqual(events.map(event => [event['seq'], event['kind'], event['call']]), [[1, 'call', undefined], [2, 'call', undefined], [3, 'tool', 2], [4, 'tool', null], [5, 'tool', null]]);
+  assert.deepEqual(events.map(event => [event['seq'], event['kind'], event['call']]), [[1, 'call', undefined], [2, 'call', undefined], [3, 'tool', 2], [4, 'tool', null]], 'the tool call of a call that is nowhere is not written');
 });
 
 test('a tool call written twice is one tool call', () => {
@@ -320,9 +323,9 @@ test('a failure inside the pass is a coded refusal that names the call, and noth
 test('a trace that the person deleted stays deleted: the same log written again writes nothing for the calls that were deleted, and says how many', () => {
   const { store } = made();
   const trace = recorded(store, { calls: [call('c1'), call('c2')], tools: [tool({ call: 'c2' })] });
-  assert.deepEqual(store.person.deleteTrace(trace), { ok: true, value: { removed: 1 } });
+  assert.deepEqual(store.person.deleteTrace(trace), { ok: true, value: { removed: 1, tombstonesDropped: 0 } });
   const again = store.feed.record(input({ calls: [call('c1'), call('c2')], tools: [tool({ call: 'c2' })] }));
-  assert.deepEqual(again, wrote({ trace, written: 0, skippedDeleted: 3 }));
+  assert.deepEqual(again, wrote({ trace: null, written: 0, skippedDeleted: 3 }));
   assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
   assert.deepEqual(store.person.readTrace(trace), { ok: false, code: 'GAUGE_TRACE_UNKNOWN' });
 });
@@ -342,9 +345,9 @@ test('clear is as sticky as a delete, for every trace', () => {
   const { store } = made();
   recorded(store, { session: 'sa' });
   recorded(store, { session: 'sb', calls: [call('x1')] });
-  assert.deepEqual(store.person.clear(), { ok: true, value: { removed: 2 } });
-  assert.deepEqual(store.feed.record(input({ session: 'sa' })), wrote({ trace: 't-sa', written: 0, skippedDeleted: 1 }));
-  assert.deepEqual(store.feed.record(input({ session: 'sb', calls: [call('x1')] })), wrote({ trace: 't-sb', written: 0, skippedDeleted: 1 }));
+  assert.deepEqual(store.person.clear(), { ok: true, value: { removed: 2, tombstonesDropped: 0 } });
+  assert.deepEqual(store.feed.record(input({ session: 'sa' })), wrote({ trace: null, written: 0, skippedDeleted: 1 }));
+  assert.deepEqual(store.feed.record(input({ session: 'sb', calls: [call('x1')] })), wrote({ trace: null, written: 0, skippedDeleted: 1 }));
   assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
 });
 
@@ -377,11 +380,11 @@ test('the tombstones are bounded: past the cap the oldest go first, and what wen
   const { store } = made({ caps: { tombstones: 3 } });
   const names = ['sa', 'sb', 'sc'];
   for (const session of names) { recorded(store, { session }); store.person.deleteTrace(`t-${session}`); }
-  assert.deepEqual(store.feed.record(input({ session: 'sa' })), wrote({ trace: 't-sa', written: 0, skippedDeleted: 1 }));
+  assert.deepEqual(store.feed.record(input({ session: 'sa' })), wrote({ trace: null, written: 0, skippedDeleted: 1 }));
   recorded(store, { session: 'sd' });
   store.person.deleteTrace('t-sd');
   assert.deepEqual(store.feed.record(input({ session: 'sa' })), wrote({ trace: 't-sa', written: 1 }), 'the oldest tombstone went to make room');
-  assert.deepEqual(store.feed.record(input({ session: 'sd' })), wrote({ trace: 't-sd', written: 0, skippedDeleted: 1 }));
+  assert.deepEqual(store.feed.record(input({ session: 'sd' })), wrote({ trace: null, written: 0, skippedDeleted: 1 }));
 });
 
 test('a write that is refused changes nothing, also when the store is full of traces that retention could remove', () => {
@@ -552,4 +555,79 @@ test('the model name and the tool name that the redaction pass would change are 
   const { facts } = lines(store, trace);
   assert.deepEqual([facts[1]?.['model'], facts[2]?.['model']], [{ known: false, gap: 'malformed' }, { known: false, gap: 'malformed' }]);
   assert.deepEqual([facts[3]?.['name'], facts[4]?.['name']], [null, 'Read']);
+});
+
+test('a tool call of a call that was deleted is skipped with it, also a tool call that is new, and nothing is written as an orphan', () => {
+  const { store } = made();
+  const trace = recorded(store, { tools: [tool()] });
+  store.person.deleteTrace(trace);
+  const again = store.feed.record(input({ tools: [tool(), tool({ category: 'edit' })] }));
+  assert.deepEqual(again, wrote({ trace: null, written: 0, skippedDeleted: 3 }));
+  assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
+});
+
+test('a tool call whose call is not in the record, or in the trace, is not written with no call: it is counted as an orphan', () => {
+  const { store } = made();
+  const done = store.feed.record(input({ tools: [tool({ call: 'nothing-like-it' }), tool({ call: null }), tool({ call: 'c1' })] }));
+  assert.deepEqual(done, wrote({ trace: 't-session-1', written: 3, orphanTools: 1 }));
+  const view = store.person.readTrace('t-session-1');
+  assert.ok(view.ok);
+  assert.deepEqual(view.value.tools.map(item => item.call), [null, 1]);
+});
+
+test('a record that writes nothing and finds no trace creates no trace and names none', () => {
+  const { store } = made();
+  assert.deepEqual(store.feed.record(input({ calls: [], tools: [] })), wrote({ trace: null }));
+  assert.deepEqual(store.feed.record(input({ calls: [], tools: [tool({ call: 'x' })] })), wrote({ trace: null, orphanTools: 1 }));
+  assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
+  assert.deepEqual(store.person.status(), store.person.status());
+  const status = store.person.status();
+  assert.ok(status.ok && status.value.traces === 0 && status.value.runs === 0);
+});
+
+test('a deleted session id of one engine does not hold back the same session id of another engine', () => {
+  const { store } = made();
+  recorded(store, { engine: 'claude-code' });
+  store.person.deleteTrace('t-session-1');
+  assert.deepEqual(store.feed.record(input({ engine: 'codex' })), wrote({ trace: 't-session-1', written: 1 }));
+  store.person.deleteTrace('t-session-1');
+  assert.deepEqual(store.feed.record(input({ engine: 'claude-code' })), wrote({ trace: null, skippedDeleted: 1 }));
+  assert.deepEqual(store.feed.record(input({ engine: 'codex' })), wrote({ trace: null, skippedDeleted: 1 }));
+  assert.deepEqual(store.feed.record(input({ engine: 'opencode' })), wrote({ trace: 't-session-1', written: 1 }));
+});
+
+test('the tombstones hold at least as many write ids as the smallest events that fill the store', () => {
+  const smallest: ToolEvent = { kind: 'tool', seq: 9_999_999, write: 'f'.repeat(32), at: 1, call: null, category: 'mcp', name: null, input: null, output: null, redactions: { homePath: 0, email: 0, phone: 0, token: 0 } };
+  assert.ok(DEFAULT_CAPS.tombstones * lineBytes(eventLine(smallest)) >= MAX_STORE_BYTES, `${DEFAULT_CAPS.tombstones} write ids`);
+});
+
+test('60 traces of 1,000 calls are cleared, and the oldest of them written again is skipped whole', () => {
+  const { store } = made();
+  for (let n = 0; n < 60; n += 1) recorded(store, { session: `s-${n}`, run: `run-${n % 10}`, calls: Array.from({ length: 1000 }, (_, index) => call(`s${n}c${index}`)) });
+  assert.deepEqual(store.person.clear(), { ok: true, value: { removed: 60, tombstonesDropped: 0 } });
+  const again = store.feed.record(input({ session: 's-0', run: 'run-0', calls: Array.from({ length: 1000 }, (_, index) => call(`s0c${index}`)) }));
+  assert.deepEqual(again, wrote({ trace: null, skippedDeleted: 1000 }));
+});
+
+test('a delete that has to drop older tombstones says how many, so the person is not told that the deletion holds', () => {
+  const { store } = made({ caps: { tombstones: 3 } });
+  for (const session of ['sa', 'sb']) { recorded(store, { session, calls: [call('1'), call('2')] }); }
+  assert.deepEqual(store.person.deleteTrace('t-sa'), { ok: true, value: { removed: 1, tombstonesDropped: 0 } });
+  assert.deepEqual(store.person.deleteTrace('t-sb'), { ok: true, value: { removed: 1, tombstonesDropped: 2 } });
+  assert.deepEqual(store.feed.record(input({ session: 'sa', calls: [call('1'), call('2')] })), wrote({ trace: 't-sa', written: 2 }), 'the tombstone of the older delete went');
+  assert.deepEqual(store.feed.record(input({ session: 'sb', calls: [call('1'), call('2')] })), wrote({ trace: null, skippedDeleted: 2 }));
+});
+
+test('one trace with more write ids than the whole cap keeps the newest ones, and the answer says how many it could not keep', () => {
+  const { store } = made({ caps: { tombstones: 3 } });
+  recorded(store, { calls: ['1', '2', '3', '4', '5'].map(key => call(key)) });
+  assert.deepEqual(store.person.deleteTrace('t-session-1'), { ok: true, value: { removed: 1, tombstonesDropped: 2 } });
+  assert.deepEqual(store.feed.record(input({ calls: ['1', '2', '3', '4', '5'].map(key => call(key)) })), wrote({ trace: 't-session-1', written: 2, skippedDeleted: 3 }));
+});
+
+test('a clear that has to drop tombstones adds up what it dropped', () => {
+  const { store } = made({ caps: { tombstones: 2 } });
+  recorded(store, { session: 'sa', calls: [call('1'), call('2'), call('3')] });
+  recorded(store, { session: 'sb', calls: [call('1'), call('2')] });
+  assert.deepEqual(store.person.clear(), { ok: true, value: { removed: 2, tombstonesDropped: 3 } });
 });

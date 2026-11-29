@@ -239,12 +239,12 @@ test('the person can delete one trace, and clear every trace, keystones included
   const b = recorded(store, { session: 'sb' });
   recorded(store, { session: 'sc' });
   value(store.person.react({ trace: b, call: 1, emoji: GOOD }));
-  assert.deepEqual(value(store.person.deleteTrace(a)), { removed: 1 });
+  assert.deepEqual(value(store.person.deleteTrace(a)), { removed: 1, tombstonesDropped: 0 });
   assert.deepEqual(store.person.deleteTrace(a), { ok: false, code: 'GAUGE_TRACE_UNKNOWN' });
-  assert.deepEqual(value(store.person.deleteTrace(b)), { removed: 1 });
+  assert.deepEqual(value(store.person.deleteTrace(b)), { removed: 1, tombstonesDropped: 0 });
   assert.deepEqual(value(store.person.listKeystones({})).traces, []);
   recorded(store, { session: 'sd' });
-  assert.deepEqual(value(store.person.clear()), { removed: 2 });
+  assert.deepEqual(value(store.person.clear()), { removed: 2, tombstonesDropped: 0 });
   assert.deepEqual(value(store.person.listTraces({})).traces, []);
   assert.equal(value(store.person.status()).bytes, 0);
 });

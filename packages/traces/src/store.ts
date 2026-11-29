@@ -14,6 +14,7 @@ import {
   checkRetention, isToolDetail, type CapName, type TextRole, type ToolDetail,
 } from './vocab.js';
 import { reactionsOf } from './views.js';
+import { Tombstones } from './tombstones.js';
 import { hasExactly, plainRecord } from '../../relay/src/read.js';
 
 /**
@@ -78,6 +79,8 @@ export interface Recorded {
   readonly conflicting: number;
   /** How many calls and tool calls the person deleted before, so nothing was written for them. */
   readonly skippedDeleted: number;
+  /** How many tool calls named a call that is not in the record or in the trace, so nothing was written for them. */
+  readonly orphanTools: number;
   /** True when tracing is off, so nothing was written. */
   readonly off: boolean;
 }
@@ -120,10 +123,10 @@ export interface Person extends ReadApi {
   /** The person removes a reaction. It is a new event, and the trace stays pinned. */
   removeReaction(request: { readonly trace: string; readonly call: number }): Answer<Reacted> | StoreFull;
   unpin(trace: string): Answer<{ readonly trace: string; readonly pinned: false }>;
-  deleteTrace(trace: string): Answer<{ readonly removed: 1 }>;
+  deleteTrace(trace: string): Answer<{ readonly removed: 1; readonly tombstonesDropped: number }>;
   /** Deletes the text of one trace, or of every trace when no trace is given. The facts stay. */
   deleteText(trace?: string | undefined): Answer<{ readonly traces: number }>;
-  clear(): Answer<{ readonly removed: number }>;
+  clear(): Answer<{ readonly removed: number; readonly tombstonesDropped: number }>;
   /** The lines of the files, as a program that reads the files would see them: the header and the events, and the text records. */
   rawLines(trace: string): Answer<{ readonly facts: readonly string[]; readonly text: readonly string[] }>;
 }
@@ -175,23 +178,10 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
   const homes = options.homes ?? [];
   const redactor = options.redactor ?? redact;
   const traces = new Map<string, TraceState>();
-  /** The write ids of the traces that the person deleted, by trace, oldest first. A feed that writes a deleted call again is skipped. Expiry leaves none. */
-  const tombstones = new Map<string, Set<string>>();
-  let tombstoned = 0;
-  const bury = (trace: TraceState): void => {
-    const writes = trace.events.flatMap(event => (event.kind === 'reaction' ? [] : [event.write]));
-    const known = tombstones.get(trace.id);
-    if (known !== undefined) { tombstoned -= known.size; tombstones.delete(trace.id); }
-    const merged = new Set([...(known ?? []), ...writes]);
-    tombstones.set(trace.id, merged);
-    tombstoned += merged.size;
-    for (const [id, set] of tombstones) {
-      if (tombstoned <= caps.tombstones) break;
-      if (id === trace.id) continue;
-      tombstoned -= set.size;
-      tombstones.delete(id);
-    }
-  };
+  /** The write ids of the traces that the person deleted, by engine and trace. A feed that writes a deleted call again is skipped. Expiry leaves none. */
+  const tombstones = new Tombstones(caps.tombstones);
+  /** Buries a trace. Gives how many write ids of the tombstones had to be dropped to keep their cap. */
+  const bury = (trace: TraceState): number => tombstones.bury(trace.engine, trace.id, trace.events.flatMap(event => (event.kind === 'reaction' ? [] : [event.write])));
   const now = (): number => Math.floor(clock());
 
   const bytesOf = (trace: TraceState): number => factBytesOf(trace) + trace.textBytes;
@@ -245,7 +235,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
   const feed = {
     record(raw: RecordInput): RecordAnswer {
       if (!settings.enabled) {
-        return { ok: true, value: { trace: null, written: 0, duplicates: 0, updated: 0, conflicting: 0, skippedDeleted: 0, off: true } };
+        return { ok: true, value: { trace: null, written: 0, duplicates: 0, updated: 0, conflicting: 0, skippedDeleted: 0, orphanTools: 0, off: true } };
       }
       const checked = checkRecord(raw);
       if (!checked.ok) return checked;
@@ -268,8 +258,8 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       const dropped = { skippedLines: Math.max(draft.skippedLines, input.skippedLines), truncatedCalls: Math.max(draft.truncatedCalls, input.truncatedCalls), truncatedTools: Math.max(draft.truncatedTools, input.truncatedTools) };
       const headerChanged = feeds.length !== draft.feeds.length || dropped.skippedLines !== draft.skippedLines || dropped.truncatedCalls !== draft.truncatedCalls || dropped.truncatedTools !== draft.truncatedTools;
       const events: StoredEvent[] = [], texts: TextRecord[] = [], writes = new Map<string, number>();
-      let seq = draft.nextSeq, textSeq = draft.nextTextSeq, duplicates = 0, skippedDeleted = 0, eventBytes = 0, textBytes = 0;
-      const buried = tombstones.get(id);
+      let seq = draft.nextSeq, textSeq = draft.nextTextSeq, duplicates = 0, skippedDeleted = 0, orphanTools = 0, eventBytes = 0, textBytes = 0;
+      const buriedWrite = (write: string): boolean => tombstones.has(input.engine, id, write);
       const seen = (write: string): number | undefined => draft.writes.get(write) ?? writes.get(write);
 
       interface PreparedText { readonly mark: Known<TextMark>; readonly counts: RedactionCounts; readonly record?: { readonly text: string; readonly cut: boolean; readonly redactions: number } }
@@ -376,7 +366,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       for (const [index, call] of input.calls.entries()) {
         where.index = index;
         const write = hash(`call:${call.key}`);
-        if (buried?.has(write) === true) { skippedDeleted += 1; continue; }
+        if (buriedWrite(write)) { skippedDeleted += 1; continue; }
         if (touched.has(write)) { conflicting += 1; continue; }
         touched.add(write);
         const found = draft.writes.get(write);
@@ -405,9 +395,13 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
         const ordinal = (ordinals.get(tool.call ?? '') ?? 0) + 1;
         ordinals.set(tool.call ?? '', ordinal);
         const write = hash(`tool:${tool.call === null ? '' : `c:${tool.call}`}:${ordinal}`);
-        if (buried?.has(write) === true) { skippedDeleted += 1; continue; }
+        const callWrite = tool.call === null ? undefined : hash(`call:${tool.call}`);
+        // A tool call of a call that was deleted is skipped with it, also when the tool call itself is new.
+        if (buriedWrite(write) || (callWrite !== undefined && buriedWrite(callWrite))) { skippedDeleted += 1; continue; }
         if (seen(write) !== undefined) { duplicates += 1; continue; }
-        const owner = tool.call === null ? undefined : seen(hash(`call:${tool.call}`));
+        const owner = callWrite === undefined ? undefined : seen(callWrite);
+        // A tool call that names a call that is nowhere is not written as a tool call of no call.
+        if (callWrite !== undefined && owner === undefined) { orphanTools += 1; continue; }
         // The sequence number of an event is its place in the file, counted from 1, so the owner is found by its place.
         const callEvent = owner === undefined ? undefined : owner <= draft.events.length ? draft.events[owner - 1] : events[owner - 1 - draft.events.length];
         const at = clampTime(tool.at ?? (callEvent?.at ?? at0));
@@ -436,8 +430,9 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
         // The pass of redaction or a check of the writer failed on this item. Nothing was written, since the store changes only below.
         return { ok: false, code: 'GAUGE_TRACE_INVALID', reason: where.part, index: where.index };
       }
-      const counts = { updated, conflicting, skippedDeleted, off: false };
-      if (events.length === 0 && existing === undefined && skippedDeleted > 0) return { ok: true, value: { trace: id, written: 0, duplicates, ...counts } };
+      const counts = { updated, conflicting, skippedDeleted, orphanTools, off: false };
+      // Nothing was written and there is no trace: no trace is made, and none is named.
+      if (events.length === 0 && replacements.size === 0 && existing === undefined) return { ok: true, value: { trace: null, written: 0, duplicates, ...counts } };
       if (events.length === 0 && replacements.size === 0 && existing !== undefined && !headerChanged) return { ok: true, value: { trace: id, written: 0, duplicates, ...counts } };
 
       const projected: TraceState = { ...draft, feeds, ...dropped, eventBytes: draft.eventBytes + eventBytes, textBytes: draft.textBytes + textBytes };
@@ -551,9 +546,9 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       if (!isTraceId(id)) return invalid('trace');
       const gone = traces.get(id);
       if (gone === undefined) return unknown();
-      bury(gone);
+      const tombstonesDropped = bury(gone);
       remove(id);
-      return answer({ removed: 1 as const });
+      return answer({ removed: 1 as const, tombstonesDropped });
     },
     deleteText: id => {
       let targets: TraceState[];
@@ -577,11 +572,12 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
     },
     clear: () => {
       const removed = traces.size;
-      for (const trace of traces.values()) bury(trace);
+      let tombstonesDropped = 0;
+      for (const trace of traces.values()) tombstonesDropped += bury(trace);
       traces.clear();
       totalBytes = 0;
       runs.clear();
-      return answer({ removed });
+      return answer({ removed, tombstonesDropped });
     },
     rawLines: id => {
       if (!isTraceId(id)) return invalid('trace');
