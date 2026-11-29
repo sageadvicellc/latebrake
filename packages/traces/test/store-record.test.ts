@@ -301,3 +301,17 @@ test('a full store runs retention at once, and refuses only when retention frees
   const tight = made({ caps: { storeBytes: 400 } });
   assert.deepEqual(tight.store.feed.record(input()), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'store_bytes' });
 });
+
+test('a text of 6 MiB with no break in it is written, and the record does not throw', () => {
+  const { store } = made();
+  const done = store.feed.record(input({ calls: [call('c1', { prompt: known('aB1'.repeat(2_000_000)), response: known('x'.repeat(6_000_000)) })] }));
+  assert.ok(done.ok);
+  assert.equal(lines(store, 't-session-1').text[0]?.['text'], '[redacted]');
+});
+
+test('a failure inside the pass is a coded refusal that names the call, and nothing is written', () => {
+  const { store } = made({ redactor: () => { throw new RangeError('stack'); } });
+  const done = store.feed.record(input({ calls: [call('c1', { prompt: known('fine') }), call('c2')] }));
+  assert.deepEqual(done, { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'calls', index: 0 });
+  assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
+});

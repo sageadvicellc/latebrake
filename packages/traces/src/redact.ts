@@ -7,7 +7,9 @@
  * The token shapes are those of the secret scan of `packages/gauge-manifest` (a private key block, an access key id, a token with a known prefix, a signed web token, and a long mixed run), and a test holds the two in step.
  * The pass finds shapes. It cannot find a name, an address, or a secret with no shape inside free text, and it says so: the engine's own log still holds the raw text.
  *
- * Every pattern is linear in the length of the text: the quantifiers are bounded, or each match starts at the edge of its run, so a long hostile text cannot stall the core.
+ * Every pattern is linear in the length of the text: the quantifiers are bounded, or each match starts at the edge of its run, so a long hostile text cannot stall the core. A regular expression of the engine also throws on a very
+ * long run (a `RangeError` at about 5 MiB), so the text is cut into pieces of about 1 MiB at a line or a space (and anywhere, when 64 KiB hold none), the private key blocks are cut out by a scan of their own, and the long runs are found by
+ * a scan that reads one character at a time. A pass of the whole text therefore never throws for the length of its text.
  */
 
 export interface RedactionCounts {
@@ -42,9 +44,7 @@ const MIN_HOME_LENGTH = 5;
 /** The characters that end a name in a path, and a trailing dot cannot end it, so a full stop after a path is not eaten. */
 const NAME_END = '\\s/\\\\"\'`<>|:*?,;()\\[\\]{}';
 const NAME = `[^${NAME_END}]*[^${NAME_END}.]`;
-const PRIVATE_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 const PREFIXED = /\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}\b|gh[pousr]_[A-Za-z0-9]{20,}|(?:sk|pk|rk)-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{7,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g;
-const LONG_RUN = /[A-Za-z0-9_+=-]{32,}/g;
 const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
 const WINDOWS_HOME = new RegExp(`(?<!\\w)[A-Za-z]:(?:\\\\{1,2}|/)Users(?:\\\\{1,2}|/)${NAME}`, 'g');
 const UNIX_HOME = new RegExp(`(?<![\\w.~-])/(?:Users|home)/(?!Shared(?!\\w))${NAME}`, 'g');
@@ -53,36 +53,113 @@ const PHONE = /(?<![\w.+-])(?:(?:\+\d{1,3}[ .-]?)?(?:\(\d{2,4}\)[ .-]?\d{3,4}[ .
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Replaces every match of a pattern with the marker and gives the new text and the number of matches. */
-function swap(text: string, pattern: RegExp, marker: string, keep?: (match: string) => boolean): { text: string; count: number } {
+function swap(text: string, pattern: RegExp, marker: string): { text: string; count: number } {
   let count = 0;
-  const out = text.replace(pattern, match => {
-    if (keep?.(match) === true) return match;
+  const out = text.replace(pattern, () => {
     count += 1;
     return marker;
   });
   return { text: out, count };
 }
 
+/** The size of a piece of text for the regular expressions, and how far back from its end a place to cut it is looked for. */
+const PIECE = 1024 * 1024;
+const SEARCH = 64 * 1024;
+
+/** Cuts the private key blocks out of a text, by a scan: `-----BEGIN <words with PRIVATE KEY>-----` to its `-----END` line, or to the end of the text when there is none. */
+function cutKeys(text: string): { text: string; count: number } {
+  const parts: string[] = [];
+  let from = 0, count = 0, start = text.indexOf('-----BEGIN ');
+  while (start !== -1) {
+    const headEnd = text.indexOf('-----', start + 11);
+    const header = headEnd === -1 || headEnd - start > 120 ? '' : text.slice(start + 11, headEnd);
+    if (!/^[A-Z ]*PRIVATE KEY[A-Z ]*$/.test(header)) {
+      start = text.indexOf('-----BEGIN ', start + 11);
+      continue;
+    }
+    const mark = `-----END ${header}-----`;
+    const at = text.indexOf(mark, headEnd + 5);
+    parts.push(text.slice(from, start), MARKER);
+    count += 1;
+    from = at === -1 ? text.length : at + mark.length;
+    start = text.indexOf('-----BEGIN ', from);
+  }
+  parts.push(text.slice(from));
+  return { text: parts.join(''), count };
+}
+
+const isRunChar = (code: number): boolean => (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 43 || code === 61 || code === 45;
+
+/** Replaces the long runs of the characters `A-Za-z0-9_+=-` that have a lower-case letter, an upper-case letter, and a digit, as the secret scan of the manifest does. One character at a time, so no length can overflow it. */
+function cutRuns(text: string): { text: string; count: number } {
+  const parts: string[] = [];
+  let from = 0, count = 0, at = 0;
+  const length = text.length;
+  while (at < length) {
+    if (!isRunChar(text.charCodeAt(at))) { at += 1; continue; }
+    const start = at;
+    let lower = false, upper = false, digit = false;
+    while (at < length) {
+      const code = text.charCodeAt(at);
+      if (!isRunChar(code)) break;
+      if (code >= 97 && code <= 122) lower = true; else if (code >= 65 && code <= 90) upper = true; else if (code >= 48 && code <= 57) digit = true;
+      at += 1;
+    }
+    if (at - start >= 32 && lower && upper && digit) {
+      parts.push(text.slice(from, start), MARKER);
+      from = at;
+      count += 1;
+    }
+  }
+  parts.push(text.slice(from));
+  return { text: parts.join(''), count };
+}
+
+/** Cuts a text into pieces of about 1 MiB, at a line feed or a space where one is found in the last 64 KiB, and anywhere otherwise. */
+function pieces(text: string): string[] {
+  if (text.length <= PIECE) return [text];
+  const out: string[] = [];
+  let from = 0;
+  while (from < text.length) {
+    let end = Math.min(from + PIECE, text.length);
+    if (end < text.length) {
+      let cut = -1;
+      for (let index = end; index > end - SEARCH && cut === -1; index -= 1) if (text.charCodeAt(index - 1) === 10) cut = index;
+      for (let index = end; index > end - SEARCH && cut === -1; index -= 1) { const code = text.charCodeAt(index - 1); if (code === 32 || code === 9 || code === 13) cut = index; }
+      if (cut !== -1) end = cut;
+    }
+    out.push(text.slice(from, end));
+    from = end;
+  }
+  return out;
+}
+
 /** The pass. It gives the new text, the count of each kind, and the total. Text that holds nothing to hide comes back unchanged. */
 export function redact(text: string, options: RedactOptions = {}): Redacted {
-  let current = text;
   let token = 0, email = 0, homePath = 0, phone = 0;
-  const step = (pattern: RegExp, marker: string, keep?: (match: string) => boolean): number => {
-    const done = swap(current, pattern, marker, keep);
-    current = done.text;
-    return done.count;
-  };
-  token += step(PRIVATE_KEY, MARKER);
-  token += step(PREFIXED, MARKER);
-  token += step(LONG_RUN, MARKER, run => !(/[a-z]/.test(run) && /[A-Z]/.test(run) && /[0-9]/.test(run)));
-  email += step(EMAIL, MARKER);
-  for (const home of options.homes ?? []) {
-    if (typeof home !== 'string' || home.length < MIN_HOME_LENGTH) continue;
-    homePath += step(new RegExp(`(?<![\\w.~-])${escapeRegExp(home)}(?=$|[\\s/\\\\"'\`<>|,;:)\\]}])`, 'g'), HOME);
-  }
-  homePath += step(WINDOWS_HOME, HOME);
-  homePath += step(UNIX_HOME, HOME);
-  phone += step(PHONE, MARKER);
+  const each = (input: string, work: (piece: string) => string): string => pieces(input).map(work).join('');
+  const swapIn = (piece: string, pattern: RegExp, marker: string): { text: string; count: number } => swap(piece, pattern, marker);
+  const keys = cutKeys(text);
+  token += keys.count;
+  // The tokens with a known prefix first, so that a signed web token is one token, and then the long runs, found in the whole text so that a run is one run.
+  const prefixed = each(keys.text, piece => { const done = swapIn(piece, PREFIXED, MARKER); token += done.count; return done.text; });
+  const runs = cutRuns(prefixed);
+  token += runs.count;
+  const homes = (options.homes ?? []).filter((home): home is string => typeof home === 'string' && home.length >= MIN_HOME_LENGTH);
+  const rest = each(runs.text, piece => {
+    let current = piece;
+    const step = (pattern: RegExp, marker: string): number => {
+      const done = swapIn(current, pattern, marker);
+      current = done.text;
+      return done.count;
+    };
+    email += step(EMAIL, MARKER);
+    for (const home of homes) homePath += step(new RegExp(`(?<![\\w.~-])${escapeRegExp(home)}(?=$|[\\s/\\\\"'\`<>|,;:)\\]}])`, 'g'), HOME);
+    homePath += step(WINDOWS_HOME, HOME);
+    homePath += step(UNIX_HOME, HOME);
+    phone += step(PHONE, MARKER);
+    return current;
+  });
   const counts: RedactionCounts = Object.freeze({ homePath, email, phone, token });
-  return Object.freeze({ text: current, counts, total: homePath + email + phone + token });
+  return Object.freeze({ text: rest, counts, total: homePath + email + phone + token });
 }

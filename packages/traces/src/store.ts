@@ -49,6 +49,8 @@ export interface TraceStoreOptions {
   /** The home folders of this computer, which the redaction pass hides. */
   readonly homes?: readonly string[];
   readonly caps?: Partial<Caps>;
+  /** The redaction pass. A test gives one that throws, to prove that a failure of the pass is a coded refusal. */
+  readonly redactor?: typeof redact;
 }
 
 export interface Settings {
@@ -162,6 +164,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
   if (typeof settings.enabled !== 'boolean' || typeof settings.captureText !== 'boolean' || !isToolDetail(settings.toolDetail) || !checkRetention(settings.retentionDays).ok) throw new TypeError('traces: a setting of the store is not of its kind');
   const caps = readCaps(options.caps);
   const homes = options.homes ?? [];
+  const redactor = options.redactor ?? redact;
   const traces = new Map<string, TraceState>();
   const now = (): number => Math.floor(clock());
 
@@ -232,7 +235,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
         if (draft.textDeleted) return { mark: isKnown(field) ? gap('text_deleted') : field, counts: NO_REDACTIONS };
         if (!settings.captureText) return { mark: gap('text_off'), counts: NO_REDACTIONS };
         if (!isKnown(field)) return { mark: field, counts: NO_REDACTIONS };
-        const redacted = redact(field.value.length > RAW_TEXT_LIMIT ? field.value.slice(0, RAW_TEXT_LIMIT) : field.value, { homes });
+        const redacted = redactor(field.value.length > RAW_TEXT_LIMIT ? field.value.slice(0, RAW_TEXT_LIMIT) : field.value, { homes });
         const cut = cutText(redacted.text);
         const size = Buffer.byteLength(cut.text, 'utf8');
         if (size > 0) {
@@ -245,7 +248,10 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       };
       const push = (event: StoredEvent): void => { events.push(event); eventBytes += lineBytes(eventLine(event)); };
 
-      for (const call of input.calls) {
+      const where: { part: 'calls' | 'tools'; index: number } = { part: 'calls', index: 0 };
+      try {
+      for (const [index, call] of input.calls.entries()) {
+        where.index = index;
         const write = hash(`call:${call.key}`);
         const found = seen(write);
         if (found !== undefined) { duplicates += 1; continue; }
@@ -261,7 +267,9 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
         } satisfies CallEvent);
       }
       const ordinals = new Map<string, number>();
-      for (const tool of input.tools) {
+      where.part = 'tools';
+      for (const [index, tool] of input.tools.entries()) {
+        where.index = index;
         const ordinal = (ordinals.get(tool.call ?? '') ?? 0) + 1;
         ordinals.set(tool.call ?? '', ordinal);
         const write = hash(`tool:${tool.call === null ? '' : `c:${tool.call}`}:${ordinal}`);
@@ -276,7 +284,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
         let name: string | null = null;
         if (settings.toolDetail !== 'categories' && tool.name !== null) {
           const named = toolName(tool.name);
-          const cleaned = named === null ? undefined : redact(named, { homes });
+          const cleaned = named === null ? undefined : redactor(named, { homes });
           if (cleaned !== undefined && cleaned.total === 0) name = named;
           else if (cleaned !== undefined) counts = addCounts(counts, cleaned.counts);
         }
@@ -290,6 +298,10 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
         }
         writes.set(write, number);
         push({ kind: 'tool', seq: number, write, at, call: owner ?? null, category: tool.category, name, input: inputMark, output: outputMark, redactions: counts } satisfies ToolEvent);
+      }
+      } catch {
+        // The pass of redaction or a check of the writer failed on this item. Nothing was written, since the store changes only below.
+        return { ok: false, code: 'GAUGE_TRACE_INVALID', reason: where.part, index: where.index };
       }
       if (events.length === 0 && existing !== undefined && feeds.length === existing.feeds.length) return { ok: true, value: { trace: id, written: 0, duplicates, off: false } };
 

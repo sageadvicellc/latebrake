@@ -131,3 +131,38 @@ test('Unicode text, emoji, and lone surrogates pass through the pass whole', () 
   const text = 'caf\u00e9 \u{1F62B} \u6F22\u5B57 \ud800 end';
   assert.equal(run(text).text, text);
 });
+
+test('a very long text never makes the pass throw: every shape of hostile run, at 16 MiB, ends in a result in a time in proportion to its size', () => {
+  const size = 16 * 1024 * 1024;
+  const inputs: Record<string, string> = {
+    mixed: 'aB1'.repeat(Math.floor(size / 3)), lower: 'g'.repeat(size), at: `${'g'.repeat(size)}@`, slash: `/Users/${'g'.repeat(size)}`, dash: '-'.repeat(size), windows: `C:\\Users\\${'g'.repeat(size)}`,
+    dots: 'a.'.repeat(size / 2), spaced: '1 '.repeat(size / 2), key: `-----BEGIN PRIVATE KEY-----${'x'.repeat(size)}`, lines: 'word '.repeat(size / 5),
+  };
+  for (const [name, input] of Object.entries(inputs)) {
+    const started = Date.now();
+    const result = redact(input);
+    assert.equal(typeof result.text, 'string', name);
+    assert.ok(Date.now() - started < 20_000, `${name} took ${Date.now() - started} ms`);
+  }
+  assert.deepEqual(redact(inputs['mixed'] ?? ''), { text: '[redacted]', counts: { homePath: 0, email: 0, phone: 0, token: 1 }, total: 1 });
+});
+
+test('a text of 64 MiB, the cap of one field, goes through the pass whole, and a token in the middle of it is found', () => {
+  const token = `sk${'-'}${'z'.repeat(24)}`;
+  const text = `${'word '.repeat(6_000_000)}${token} ${'word '.repeat(6_000_000)}`;
+  const result = redact(text);
+  assert.equal(result.counts.token, 1);
+  assert.equal(result.text.includes('zzzz'), false);
+  const run = redact('aB1'.repeat(Math.floor((64 * 1024 * 1024) / 3)));
+  assert.equal(run.text, '[redacted]');
+});
+
+test('a token that crosses the edge of a piece of the pass is still found whole', () => {
+  const token = `sk${'-'}${'q'.repeat(24)}`;
+  for (const offset of [0, 1, 7, 20]) {
+    const text = `${'x'.repeat(1024 * 1024 - offset)} ${token} tail`;
+    const spaced = `${'word '.repeat(209_714)}${' '.repeat(offset)}${token}`;
+    assert.equal(redact(text).text.includes('qqqq'), false, `solid ${offset}`);
+    assert.equal(redact(spaced).text.includes('qqqq'), false, `spaced ${offset}`);
+  }
+});

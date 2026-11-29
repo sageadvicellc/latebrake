@@ -24,7 +24,7 @@ export interface RecordInput {
 }
 
 export type RecordRefusal =
-  | { readonly ok: false; readonly code: 'GAUGE_TRACE_INVALID'; readonly reason: InvalidReason }
+  | { readonly ok: false; readonly code: 'GAUGE_TRACE_INVALID'; readonly reason: InvalidReason; /** For the reasons `calls` and `tools`: the place in the list of the first item that is wrong. */ readonly index?: number }
   | { readonly ok: false; readonly code: 'GAUGE_TRACE_SECRET_FOUND'; readonly reason: 'engine' | 'harness' | 'session' | 'run' };
 
 const invalid = (reason: InvalidReason): RecordRefusal => ({ ok: false, code: 'GAUGE_TRACE_INVALID', reason });
