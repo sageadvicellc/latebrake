@@ -98,16 +98,16 @@ test('a copy of a call that is stored takes its place even when the trace has no
 });
 
 test('the room of the updates of a record is taken before the room of its new calls, so that an update that grows is never refused', () => {
-  const { store } = made({ caps: { traceBytes: 40_000 } });
-  const running = (index: number, model: Known<string>) => call(`c${index}`, { startedAt: known(START + index), endedAt: index >= 30 ? gap('not_finished') : known(START + index + 1), model });
+  const { store } = made({ caps: { traceBytes: 60_000 } });
+  const running = (index: number, model: Known<string>) => call(`c${index}`, { startedAt: known(START + index), endedAt: gap('not_finished'), outcome: gap('not_finished'), model });
   const first = store.feed.record(input({ calls: Array.from({ length: 60 }, (_, index) => running(index, gap('not_in_feed'))) }));
   assert.ok(first.ok);
   // The running calls come again with a long model name each, which grows each line, and with new calls after them.
   const long = known(`m${'-model'.repeat(20)}`);
   const second = store.feed.record(input({ calls: [...Array.from({ length: 60 }, (_, index) => call(`c${index}`, { startedAt: known(START + index), endedAt: known(START + index + 1), model: long })), ...Array.from({ length: 80 }, (_, index) => call(`n${index}`, { startedAt: known(START + 100 + index) }))] }));
   assert.ok(second.ok, JSON.stringify(second));
-  assert.ok(second.ok && second.value.updated === 30);
-  assert.ok(factBytes(store, 't-session-1') <= 40_000);
+  assert.ok(second.ok && second.value.updated === 60);
+  assert.ok(factBytes(store, 't-session-1') <= 60_000);
 });
 
 test('a call that fits with only some of its tool calls is kept with the newest of them, and the others are counted', () => {
