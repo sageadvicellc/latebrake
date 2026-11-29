@@ -401,3 +401,33 @@ test('an address with a file name, a version, or a number for a domain is not an
   for (const text of ['users@2x.png', 'pkg@1.2.3', 'icon@3x.webp and logo@2x.svg', 'lodash@4.17.21']) assert.equal(run(text).text, text, text);
   for (const text of ['write to bob@example.com now', 'bob.smith+tag@mail.example.co.uk', 'x@y.io']) assert.equal(run(text).counts.email, 1, text);
 });
+
+test('a text of more than one piece comes out exactly as the same text would if it were replaced part by part, when each replacement is shorter than the text it hides', () => {
+  const key = `AKIA${'ABCDEFGHIJKLMNOP'}`;
+  const unit = `${key} `;
+  const edge = 1024 * 1024;
+  const body = unit.repeat(Math.ceil(edge / unit.length) + 5);
+  for (const tail of ['', 'password=' + 'ab.'.repeat(1500) + ' end', `${'x'.repeat(3)} ${key}`]) {
+    const input = `${body}${tail}`;
+    const expected = `${'[redacted] '.repeat(Math.ceil(edge / unit.length) + 5)}${tail.replace(key, '[redacted]').replace(/password=(?:ab\.)+/, 'password=[redacted]')}`;
+    assert.equal(run(input).text, expected, tail.slice(0, 20));
+  }
+});
+
+test('a piece is cut at a comma, a quote, a semicolon, or a space, so that a long value after it is whole in the next piece', () => {
+  const edge = 1024 * 1024;
+  const value = 'ab.'.repeat(2000);
+  for (const separator of [',', '"', "'", ';', ' ', '\n']) {
+    const filler = `word${separator}`.repeat(Math.ceil(edge / 5) + 2000);
+    for (const place of [-100, 100]) {
+      const out = run(`${filler.slice(0, edge + place - 1)} password=${value} tail`).text;
+      assert.equal(out.includes('ab.ab.ab.'), false, `${JSON.stringify(separator)} at ${place}`);
+    }
+  }
+});
+
+test('an AWS-style secret needs an upper-case letter and a lower-case letter, so a lower-case path with a digit and a slash stays', () => {
+  const lower = 'abcdefghijklmnopqrstuvwxyz/0123456789ab';
+  const upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ/0123456789AB';
+  for (const text of [`${lower}c`, `${upper}C`]) { assert.equal(text.length, 40); assert.equal(run(`open ${text} now`).text, `open ${text} now`, text); }
+});

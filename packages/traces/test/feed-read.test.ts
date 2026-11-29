@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { LOST_LINE, RECORD_BYTE_BUDGET, callLineBytes, checkLog, count, epochMs, isoMs, jsonLines, limitRecord, toolLineBytes, modelName, own, readOptions, timeFrom } from '../src/feed-read.js';
 import { gap, known } from '../src/known.js';
 import { START, call, input, made, tool } from './store-support.js';
+import { eventLine, lineBytes } from '../src/trace-state.js';
 import type { ToolInput } from '../src/feed.js';
 
 test('own reads a key that the record has, and never one that it inherits', () => {
@@ -164,4 +165,57 @@ test('a log that fits the budget is kept whole, and a log of tool calls with no 
   assert.ok(fits(kept) <= RECORD_BYTE_BUDGET);
   const small = limitRecord(calls.slice(0, 3), tools.slice(0, 3));
   assert.deepEqual([small.calls.length, small.tools.length, small.truncatedCalls, small.truncatedTools], [3, 3, 0, 0]);
+});
+
+test('the budget of a record is the cap of a trace less 2 KiB for its header and 16 KiB of slack, and a window never takes more', () => {
+  assert.equal(RECORD_BYTE_BUDGET, 8 * 1024 * 1024 - 2048 - 16 * 1024);
+  const calls = Array.from({ length: 10_000 }, (_, index) => call(`c${index}`));
+  const kept = limitRecord(calls, calls.map(item => tool({ call: item.key, name: null, input: null, output: null })));
+  assert.ok(kept.truncatedCalls > 0);
+  assert.ok(fits(kept) <= 8 * 1024 * 1024 - 2048 - 16 * 1024);
+  assert.ok(fits(kept) > 8 * 1024 * 1024 - 2048 - 16 * 1024 - 2_000, 'and it takes what there is');
+});
+
+test('a call that is listed twice with the same key has its tool calls counted and kept once', () => {
+  const twice = [call('a'), call('a')];
+  const tools = [tool({ call: 'a', name: null, input: null, output: null }), tool({ call: 'a', name: null, input: null, output: null })];
+  const kept = limitRecord(twice, tools);
+  assert.equal(kept.calls.length, 2);
+  assert.equal(kept.tools.length, 2);
+  // The tool calls of the key are taken with the newest call of that key only: a budget that holds one call and two tool calls holds the second call of the key, not both.
+  const many = Array.from({ length: 40_000 }, () => tool({ call: 'a', name: null, input: null, output: null }));
+  const limited = limitRecord(twice, many);
+  assert.ok(limited.tools.length > 0 && limited.tools.length < 40_000);
+  assert.ok(fits(limited) <= RECORD_BYTE_BUDGET);
+});
+
+test('the calls that are kept are the newest ones, one after another: a call that does not fit ends the window, and an older call that is small is not taken after it', () => {
+  const calls = [call('old'), call('big'), call('new')];
+  const tools = [...Array.from({ length: 40_000 }, () => tool({ call: 'big', name: null, input: null, output: null }))];
+  const kept = limitRecord(calls, tools);
+  assert.deepEqual(kept.calls.map(item => item.key), ['new']);
+  assert.equal(kept.tools.length, 0);
+  assert.equal(kept.truncatedCalls, 2);
+  assert.equal(kept.truncatedTools, 40_000);
+});
+
+test('the estimate of a line is never less than the line: a call and a tool call with counts of three digits, and the largest times', () => {
+  const k = (value: unknown) => ({ known: true, value });
+  const mark = k({ bytes: 262_144, cut: true });
+  const redactions = { homePath: 999, email: 999, phone: 999, token: 999 };
+  const full = call('c', { startedAt: known(253_402_300_799_999), endedAt: known(253_402_300_799_999), firstOutputAt: 253_402_300_799_999, reasoningChars: 999_999, prompt: known('x'.repeat(300_000)), response: known('y'.repeat(300_000)), tokens: { input: known(999_999_999), output: known(999_999_999), cacheRead: known(999_999_999), cacheWrite: known(999_999_999), reasoning: known(999_999_999) } });
+  const event = { kind: 'call', seq: 200_000, write: 'f'.repeat(32), at: 253_402_300_799_999, model: full.model, tokens: full.tokens, startedAt: full.startedAt, endedAt: full.endedAt, firstOutputAt: full.firstOutputAt, outcome: full.outcome, prompt: mark, response: mark, reasoningChars: full.reasoningChars, redactions } as never;
+  assert.ok(callLineBytes(full) >= lineBytes(eventLine(event)), `${callLineBytes(full)} < ${lineBytes(eventLine(event))}`);
+  const withText = tool({ name: 'Read', input: 'x'.repeat(300_000), output: 'y' });
+  const toolEvent = { kind: 'tool', seq: 200_000, write: 'f'.repeat(32), at: 253_402_300_799_999, call: 199_999, category: 'read', name: 'Read', input: mark, output: k({ bytes: 1, cut: false }), redactions } as never;
+  assert.ok(toolLineBytes(withText) >= lineBytes(eventLine(toolEvent)), `${toolLineBytes(withText)} < ${lineBytes(eventLine(toolEvent))}`);
+});
+
+test('the estimate of a tool call line follows the detail of the store: no name at categories, the name at names, and a gap for a missing text at full', () => {
+  const bare = tool({ name: 'Read', input: null, output: null });
+  assert.ok(toolLineBytes(bare, 'categories') < toolLineBytes(bare, 'names'));
+  assert.ok(toolLineBytes(bare, 'names') < toolLineBytes(bare, 'full'));
+  const texts = tool({ name: 'Read', input: 'aaa', output: 'bbb' });
+  assert.equal(toolLineBytes(texts, 'categories'), toolLineBytes(tool({ name: null, input: null, output: null }), 'categories'));
+  assert.ok(toolLineBytes(texts, 'full') > toolLineBytes(texts, 'names'));
 });
