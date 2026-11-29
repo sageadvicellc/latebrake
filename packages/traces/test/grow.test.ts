@@ -103,7 +103,7 @@ test('the room of the updates of a record is taken before the room of its new ca
   const first = store.feed.record(input({ calls: Array.from({ length: 60 }, (_, index) => running(index, gap('not_in_feed'))) }));
   assert.ok(first.ok);
   // The running calls come again with a long model name each, which grows each line, and with new calls after them.
-  const long = known(`m${'-model'.repeat(20)}`);
+  const long = known('model.version.'.repeat(9));
   const second = store.feed.record(input({ calls: [...Array.from({ length: 60 }, (_, index) => call(`c${index}`, { startedAt: known(START + index), endedAt: known(START + index + 1), model: long })), ...Array.from({ length: 80 }, (_, index) => call(`n${index}`, { startedAt: known(START + 100 + index) }))] }));
   assert.ok(second.ok, JSON.stringify(second));
   assert.ok(second.ok && second.value.updated === 60);
