@@ -219,16 +219,41 @@ test('a lost line at the end of the log leaves the reply that is open a gap: a r
   assert.deepEqual(result.calls[0]?.prompt, known('prompt'));
 });
 
-test('a line that is not JSON, and a line that is not a record, are lost lines in their place, as a line over the cap is', () => {
-  for (const bad of ['{"type":"assistant"', 'not json at all', '[1,2]', '"text"']) {
+test('a line that is not JSON, or not a record, and so has no type, is a lost line of unknown kind: the prompt and the response of the call that follows it are both a gap', () => {
+  for (const bad of ['not json at all', '[1,2]', '"text"', '{"parentUuid":"x"']) {
     const before = importClaudeCode([user('p'), reply('m1', 'one'), bad, reply('m2', 'two')].join('\n'));
     assert.ok(before.ok);
-    assert.deepEqual(before.calls.map(item => item.prompt), [known('p'), known('p')], bad);
+    assert.deepEqual(before.calls.map(item => item.prompt), [known('p'), gap('malformed')], bad);
     assert.deepEqual(before.calls.map(item => item.response), [known('one'), gap('malformed')], bad);
     const end = importClaudeCode([user('p'), reply('m1', 'one'), bad].join('\n'));
     assert.ok(end.ok);
     assert.deepEqual(end.calls[0]?.response, gap('malformed'), bad);
   }
+});
+
+test('a lost line that says that it is a line of a reply poisons the response of the call that follows it, and not its prompt', () => {
+  const before = importClaudeCode([user('p'), reply('m1', 'one'), '{"type":"assistant"', reply('m2', 'two')].join('\n'));
+  assert.ok(before.ok);
+  assert.deepEqual(before.calls.map(item => item.prompt), [known('p'), known('p')]);
+  assert.deepEqual(before.calls.map(item => item.response), [known('one'), gap('malformed')]);
+});
+
+test('the type of a lost line is found in its first 4 KiB, as a key, and not as text inside a string', () => {
+  const padding = 'x'.repeat(1_000);
+  const farUser = `{"parentUuid":"${padding}","type":"user","message":{"content":"${'y'.repeat(5 * 1024 * 1024)}"}}`;
+  const a = importClaudeCode([user('p'), reply('m1', 'one'), farUser, reply('m2', 'two')].join('\n'));
+  assert.ok(a.ok);
+  assert.deepEqual(a.calls.map(item => item.prompt), [known('p'), gap('malformed')], 'a type key at 1,000 characters is found');
+  const inString = `{"type":"assistant","message":{"content":[{"type":"text","text":"he wrote \\"type\\":\\"user\\" in it ${'z'.repeat(5 * 1024 * 1024)}"}]}}`;
+  const b = importClaudeCode([user('p'), reply('m1', 'one'), inString, reply('m2', 'two')].join('\n'));
+  assert.ok(b.ok);
+  assert.deepEqual(b.calls.map(item => item.prompt), [known('p'), known('p')], 'text inside a string is not a type key');
+  assert.deepEqual(b.calls.map(item => item.response), [known('one'), gap('malformed')]);
+  const farther = `{"parentUuid":"${'x'.repeat(5_000)}","type":"user","message":{"content":"${'y'.repeat(5 * 1024 * 1024)}"}}`;
+  const c = importClaudeCode([user('p'), reply('m1', 'one'), farther, reply('m2', 'two')].join('\n'));
+  assert.ok(c.ok);
+  assert.deepEqual(c.calls.map(item => item.prompt), [known('p'), gap('malformed')], 'a line whose type is not found in 4 KiB is of unknown kind, and both are a gap');
+  assert.deepEqual(c.calls.map(item => item.response), [known('one'), gap('malformed')]);
 });
 
 test('a call whose id is longer than the store allows is skipped and counted, and the record is still accepted', () => {

@@ -21,10 +21,17 @@ export type Obj = Readonly<Record<string, unknown>>;
 
 /** The place in a list of records of a line that was over the line cap and was not read. An importer that sees it knows that text before or after it may be lost. */
 export const LOST_LINE: Obj = Object.freeze({ lost: true });
-/** The same, for a line that was a line of the person: its start reads `"type":"user"`. A prompt may be lost with it. */
+/** The same, for a line that was a line of the person: its first 4 KiB hold the key `"type":"user"`. A prompt may be lost with it. */
 export const LOST_USER_LINE: Obj = Object.freeze({ lost: true, user: true });
-export const isLost = (record: Obj): boolean => record === LOST_LINE || record === LOST_USER_LINE;
-const USER_START = /"type"\s*:\s*"user"/;
+/** The same, for a line that has a type that is not `user`: it was a line of something else, and no prompt was lost with it. */
+export const LOST_OTHER_LINE: Obj = Object.freeze({ lost: true, other: true });
+export const isLost = (record: Obj): boolean => record === LOST_LINE || record === LOST_USER_LINE || record === LOST_OTHER_LINE;
+/** A type key is `{` or `,` and then `"type":"..."` with its quotes bare: inside a string the quotes are escaped, and a text in a string is not a key. */
+const USER_KEY = /[{,]\s*"type"\s*:\s*"user"/;
+const ANY_KEY = /[{,]\s*"type"\s*:\s*"[^"\\]*"/;
+const TYPE_SCAN = 4096;
+/** What a line that was lost was, from the first 4 KiB of it. A line with no type key in them is of unknown kind. */
+const kindOfLost = (line: string): Obj => { const head = line.slice(0, TYPE_SCAN); return USER_KEY.test(head) ? LOST_USER_LINE : ANY_KEY.test(head) ? LOST_OTHER_LINE : LOST_LINE; };
 
 export const isObj = (value: unknown): value is Obj => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -46,7 +53,7 @@ export function jsonLines(text: string): { readonly records: Obj[]; readonly mal
   const records: Obj[] = [];
   let malformed = 0, read = 0;
   // A line that cannot be read is counted, and it is left in its place in the list as `LOST_LINE`, so that an importer can tell which text near it may be lost.
-  const lose = (line: string): void => { malformed += 1; records.push(USER_START.test(line.slice(0, 400)) ? LOST_USER_LINE : LOST_LINE); };
+  const lose = (line: string): void => { malformed += 1; records.push(kindOfLost(line)); };
   for (const line of text.split('\n')) {
     if (line.trim() === '') continue;
     read += 1;

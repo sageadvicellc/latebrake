@@ -1,6 +1,6 @@
 import { gap, known, type Known } from './known.js';
 import type { CallInput, ImportOptions, ImportResult, ToolInput } from './feed.js';
-import { LOST_USER_LINE, checkLog, count, isLost, isObj, isoMs, jsonLines, limitRecord, modelName, obj, own, readOptions, str, timeFrom, usableKey, type Obj } from './feed-read.js';
+import { LOST_LINE, LOST_USER_LINE, checkLog, count, isLost, isObj, isoMs, jsonLines, limitRecord, modelName, obj, own, readOptions, str, timeFrom, usableKey, type Obj } from './feed-read.js';
 import { categoryOf, toolName } from './tools.js';
 import type { Outcome } from './vocab.js';
 
@@ -79,13 +79,13 @@ export function importClaudeCode(text: string, options?: ImportOptions): ImportR
   let lastGroup: Group | undefined;
   /** True while a line that was lost has not met the line after it. What the lost line was is read from that line. */
   let lostLine = false;
-  /** True when a line of the person was among the lost lines. */
+  /** True when a line of the person, or a line of a kind that is not known, was among the lost lines: a prompt may be lost with it. */
   let lostUser = false;
   /** The prompt of a side chain (a helper of the engine). It is kept apart, so a helper never sets or replaces the prompt of the main chain. */
   let sidePrompt: string | null = null;
 
   for (const record of records) {
-    if (isLost(record)) { lostLine = true; if (record === LOST_USER_LINE) lostUser = true; continue; }
+    if (isLost(record)) { lostLine = true; if (record === LOST_USER_LINE || record === LOST_LINE) lostUser = true; continue; }
     const type = str(record, 'type');
     if (type === 'api-request') {
       const requestId = str(record, 'requestId'), time = isoMs(own(record, 'timestamp'));
