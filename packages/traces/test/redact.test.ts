@@ -356,3 +356,22 @@ test('the length at which a run is a secret is exact: 31 and 32 characters of mi
   assert.equal(run(`key ${'a'.repeat(32)} end`).text, 'key [redacted] end');
   assert.equal(run(`key ${'A1'.repeat(16)} end`).text, `key ${'A1'.repeat(16)} end`);
 });
+
+test('a value of 6,000 characters that stands before, on, or after the edge of a piece is replaced whole, because a piece cuts at a space and leaves a long match to the piece that holds it', () => {
+  const edge = 1024 * 1024;
+  const value = 'ab.'.repeat(2000);
+  for (const place of [-100, -10, 0, 10, 100, 2000]) {
+    const filler = 'word '.repeat(Math.ceil(edge / 5) + 2000);
+    const head = filler.slice(0, edge + place - 1);
+    const out = run(`${head} password=${value} tail`).text;
+    assert.equal(out.includes('ab.ab.ab.'), false, `at ${place}`);
+    assert.equal(out.includes('password=[redacted] tail'), true, `at ${place}`);
+  }
+});
+
+test('an AWS-style secret needs a digit, so a path of mixed case with a slash and no digit stays', () => {
+  const path = 'src/components/HeaderFooterNavigationBarTop'.slice(0, 40);
+  assert.equal(path.length, 40);
+  assert.equal(run(`open ${path} now`).text, `open ${path} now`);
+  assert.equal(run(`open ${path.slice(0, 39)}7 now`).text, 'open [redacted] now');
+});
