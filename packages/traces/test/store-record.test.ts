@@ -622,7 +622,9 @@ test('one trace with more write ids than the whole cap keeps the newest ones, an
   const { store } = made({ caps: { tombstones: 3 } });
   recorded(store, { calls: ['1', '2', '3', '4', '5'].map(key => call(key)) });
   assert.deepEqual(store.person.deleteTrace('t-session-1'), { ok: true, value: { removed: 1, tombstonesDropped: 2 } });
-  assert.deepEqual(store.feed.record(input({ calls: ['1', '2', '3', '4', '5'].map(key => call(key)) })), wrote({ trace: 't-session-1', written: 2, skippedDeleted: 3 }));
+  assert.deepEqual(store.feed.record(input({ calls: ['5'].map(key => call(key)) })), wrote({ trace: null, skippedDeleted: 1 }), 'the newest is kept');
+  assert.deepEqual(store.feed.record(input({ calls: ['3', '4'].map(key => call(key)) })), wrote({ trace: null, skippedDeleted: 2 }));
+  assert.deepEqual(store.feed.record(input({ calls: ['1', '2'].map(key => call(key)) })), wrote({ trace: 't-session-1', written: 2 }), 'the oldest could not be kept');
 });
 
 test('a clear that has to drop tombstones adds up what it dropped', () => {
