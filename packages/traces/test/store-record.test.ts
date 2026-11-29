@@ -6,7 +6,7 @@ import { gap, known } from '../src/known.js';
 import { redact } from '../src/redact.js';
 import { call, DAY, input, made, recorded, START, tool, wrote } from './store-support.js';
 import { MAX_STORE_BYTES } from '../src/vocab.js';
-import { DEFAULT_CAPS } from '../src/store.js';
+import { DEFAULT_CAPS, createTraceStore } from '../src/store.js';
 import { eventLine, lineBytes, type ToolEvent } from '../src/trace-state.js';
 
 const lines = (store: ReturnType<typeof made>['store'], trace: string) => {
@@ -689,6 +689,11 @@ test('any other failure inside a record is GAUGE_TRACE_INTERNAL, not an invalid 
   for (const each of [inCalls, first, inTools]) assert.deepEqual(each.store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
 });
 
+const value = <T>(result: { ok: true; value: T } | { ok: false; code: string }): T => {
+  if (!result.ok) throw new Error(result.code);
+  return result.value;
+};
+
 const bytesOf = (store: ReturnType<typeof made>['store'], trace: string): { facts: number; text: number } => {
   const raw = store.person.rawLines(trace);
   if (!raw.ok) throw new Error('no trace');
@@ -738,4 +743,46 @@ test('a group (a run) that has no trace left is free again: after the last trace
   recorded(other, { session: 'c', run: 'run-2' });
   other.person.deleteTrace(b2);
   assert.deepEqual(other.feed.record(input({ session: 'd', run: 'run-3' })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'groups' });
+});
+
+test('a fault in the write itself is GAUGE_TRACE_INTERNAL, and nothing is written or changed: not on a new trace, and not on a trace that was there', () => {
+  let fail = false;
+  const { store } = made({ beforeCommit: () => { if (fail) throw new Error('disk'); } });
+  assert.deepEqual(store.feed.record(input({ session: 'new' })).ok, true);
+  fail = true;
+  assert.deepEqual(store.feed.record(input({ session: 'other' })), { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: 'write', index: 0 });
+  const before = store.person.rawLines('t-new');
+  assert.deepEqual(store.feed.record(input({ session: 'new', calls: [call('c1'), call('c2')], tools: [tool({ call: 'c2' })] })), { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: 'write', index: 0 });
+  assert.deepEqual(store.person.rawLines('t-new'), before);
+  assert.equal(store.person.rawLines('t-other').ok, false);
+  assert.equal(value(store.person.status()).traces, 1);
+  fail = false;
+  assert.equal(store.feed.record(input({ session: 'new', calls: [call('c1'), call('c2')], tools: [tool({ call: 'c2' })] })).ok, true);
+});
+
+test('a throw of a kind other than a size or a pattern failure inside the pass is GAUGE_TRACE_INTERNAL, and a size failure is an invalid record', () => {
+  const typed = made({ redactor: () => { throw new TypeError('bug'); } });
+  assert.deepEqual(typed.store.feed.record(input()), { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: 'calls', index: 0 });
+  const size = made({ redactor: () => { throw new RangeError('too long'); } });
+  assert.deepEqual(size.store.feed.record(input()), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'calls', index: 0 });
+  const pattern = made({ redactor: () => { throw new SyntaxError('regex'); } });
+  assert.deepEqual(pattern.store.feed.record(input()), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'calls', index: 0 });
+});
+
+test('the redactor is not an option of the public store: a caller that passes one gets the real pass', () => {
+  // @ts-expect-error the public options have no redactor
+  const store = createTraceStore({ enabled: true, redactor: () => { throw new RangeError('x'); } });
+  assert.equal(store.feed.record(input()).ok, true);
+});
+
+test('a record of 100,000 tool calls at the full detail is written whole, on a new trace and on a trace that was there, and does not throw', () => {
+  const caps = { traceBytes: 1024 * 1024 * 1024, textBytes: 1024 * 1024 * 1024, storeBytes: 2 * 1024 * 1024 * 1024, traceEvents: 1_000_000 };
+  const { store } = made({ toolDetail: 'full', caps });
+  const tools = (from: number): ReturnType<typeof tool>[] => Array.from({ length: 100_000 }, (_, index) => tool({ call: 'c1', name: 'Read', input: `in ${from + index}`, output: `out ${from + index}` }));
+  const first = store.feed.record(input({ session: 'fresh', calls: [call('c1')], tools: tools(0) }));
+  assert.ok(first.ok, JSON.stringify(first));
+  assert.equal(first.ok && first.value.written, 100_001);
+  const second = store.feed.record(input({ session: 'fresh', calls: [call('c1'), call('c2')], tools: Array.from({ length: 100_000 }, (_, index) => tool({ call: 'c2', name: 'Read', input: `x ${index}`, output: `y ${index}` })) }));
+  assert.ok(second.ok, JSON.stringify(second));
+  assert.equal(second.ok && second.value.written, 100_001);
 });

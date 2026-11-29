@@ -52,11 +52,14 @@ export interface TraceStoreOptions {
   /** The home folders of this computer, which the redaction pass hides. */
   readonly homes?: readonly string[];
   readonly caps?: Partial<Caps>;
-  /**
-   * The redaction pass.
-   * @internal A test gives one that throws or misbehaves, to prove the coded refusals of a failure. It is not a setting: a real caller leaves it out.
-   */
+}
+
+/** The seams of a test. They are not a setting and are not part of the public options: `createTraceStore` takes none. */
+export interface TraceStoreSeams {
+  /** The redaction pass, which a test replaces by one that throws or misbehaves. */
   readonly redactor?: typeof redact;
+  /** Runs when a write is built and about to be made. A test throws here to prove that a fault of the write changes nothing. */
+  readonly beforeCommit?: () => void;
 }
 
 export interface Settings {
@@ -87,7 +90,7 @@ export interface Recorded {
   /** True when tracing is off, so nothing was written. */
   readonly off: boolean;
 }
-export type StoreFault = { readonly ok: false; readonly code: 'GAUGE_TRACE_INTERNAL'; readonly reason: 'calls' | 'tools'; readonly index: number };
+export type StoreFault = { readonly ok: false; readonly code: 'GAUGE_TRACE_INTERNAL'; readonly reason: 'calls' | 'tools' | 'write'; readonly index: number };
 export type RecordAnswer = { readonly ok: true; readonly value: Recorded } | RecordRefusal | StoreFull | StoreFault;
 
 /** What the pass of redaction threw, kept as the cause. */
@@ -175,6 +178,15 @@ function readCaps(given: Partial<Caps> | undefined): Caps {
 }
 
 export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
+  return build(options, {});
+}
+
+/** @internal Only for the tests of this package: the store with its seams. It is not exported by the index. */
+export function createTraceStoreWithSeams(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
+  return build(options, seams);
+}
+
+function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
   const clock = options.now ?? Date.now;
   const settings = {
     enabled: options.enabled ?? false,
@@ -185,10 +197,13 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
   if (typeof settings.enabled !== 'boolean' || typeof settings.captureText !== 'boolean' || !isToolDetail(settings.toolDetail) || !checkRetention(settings.retentionDays).ok) throw new TypeError('traces: a setting of the store is not of its kind');
   const caps = readCaps(options.caps);
   const homes = options.homes ?? [];
-  const rawRedactor = options.redactor ?? redact;
-  /** The pass, where a throw of it is a `RedactionFailure`, so that a failure of the pass is told from any other fault of the writer. */
+  const rawRedactor = seams.redactor ?? redact;
+  /** The pass, where a size failure (a `RangeError`) or a failure of a pattern (a `SyntaxError`) is a `RedactionFailure`. Any other throw is a fault of the store, and passes as it is. */
   const redactor: typeof redact = (text, opts) => {
-    try { return rawRedactor(text, opts); } catch (cause) { throw new RedactionFailure(cause); }
+    try { return rawRedactor(text, opts); } catch (cause) {
+      if (cause instanceof RangeError || cause instanceof SyntaxError) throw new RedactionFailure(cause);
+      throw cause;
+    }
   };
   const traces = new Map<string, TraceState>();
   /** The write ids of the traces that the person deleted, by engine and trace. A feed that writes a deleted call again is skipped. Expiry leaves none. */
@@ -245,8 +260,8 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
     return { reclaim };
   }
 
-  const feed = {
-    record(raw: RecordInput): RecordAnswer {
+  /** The write of one record. A throw that nothing below catches is a fault of the store, and `feed.record` gives it as `GAUGE_TRACE_INTERNAL`. */
+  function recordNow(raw: RecordInput): RecordAnswer {
       if (!settings.enabled) {
         return { ok: true, value: { trace: null, written: 0, duplicates: 0, updated: 0, conflicting: 0, skippedDeleted: 0, orphanTools: 0, off: true } };
       }
@@ -456,18 +471,25 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       const room = overCap(projected, draft.events.length + events.length, factBytesOf(projected), projected.textBytes, existing);
       if (room.over !== undefined) return full(room.over);
 
-      // The write is whole: nothing above changed the store. A store that is full runs retention now, and only now.
+      // The write is whole: nothing above changed the store. What can throw is built first, with no change to the trace, and then the trace is changed by plain assignments.
+      const nextEvents = draft.events.slice();
+      for (const [number, event] of replacements) nextEvents[number - 1] = event;
+      for (const event of events) nextEvents.push(event);
+      const nextTexts = removedTexts.size > 0 ? draft.texts.filter(record => !removedTexts.has(record)) : draft.texts.slice();
+      for (const record of texts) nextTexts.push(record);
+      const nextWrites = new Map(draft.writes);
+      for (const [write, number] of writes) nextWrites.set(write, number);
+      seams.beforeCommit?.();
+      // A store that is full runs retention now, and only now.
       if (room.reclaim) expire(id);
       const before = existing === undefined ? 0 : bytesOf(draft);
       draft.feeds = feeds;
       draft.droppedBy = droppedBy;
       Object.assign(draft, dropped);
       if (events.length > 0 || replacements.size > 0) draft.writtenAt = at0;
-      for (const [number, event] of replacements) draft.events[number - 1] = event;
-      draft.events.push(...events);
-      if (removedTexts.size > 0) draft.texts = draft.texts.filter(record => !removedTexts.has(record));
-      draft.texts.push(...texts);
-      for (const [write, number] of writes) draft.writes.set(write, number);
+      draft.events = nextEvents;
+      draft.texts = nextTexts;
+      draft.writes = nextWrites;
       draft.nextSeq = seq;
       draft.nextTextSeq = textSeq;
       draft.eventBytes += eventBytes;
@@ -476,6 +498,11 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       if (existing === undefined) join(draft);
       traces.set(id, draft);
       return { ok: true, value: { trace: id, written: events.length, duplicates, ...counts } };
+  }
+
+  const feed = {
+    record(raw: RecordInput): RecordAnswer {
+      try { return recordNow(raw); } catch { return { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: 'write', index: 0 }; }
     },
   };
 

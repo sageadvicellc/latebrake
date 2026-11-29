@@ -3,7 +3,7 @@ import { gap, known } from '../src/known.js';
 import type { CallInput, ToolInput } from '../src/feed.js';
 import type { RecordInput } from '../src/record.js';
 import type { Recorded } from '../src/store.js';
-import { createTraceStore, type TraceStore, type TraceStoreOptions } from '../src/store.js';
+import { createTraceStoreWithSeams, type TraceStore, type TraceStoreOptions, type TraceStoreSeams } from '../src/store.js';
 import type { GaugeAccess, TracesPermission } from '../src/reader.js';
 import type { GrantReason } from '../../gauge-manifest/src/permissions.js';
 
@@ -35,9 +35,10 @@ export const input = (over: Partial<RecordInput> = {}): RecordInput => ({
   engine: 'claude-code', harness: 'plain-harness', session: 'session-1', run: 'run-1', route: 'A', feeds: ['engine-log'], calls: [call('c1')], tools: [], skippedLines: 0, truncatedCalls: 0, truncatedTools: 0, ...over,
 });
 
-export function made(options: Partial<TraceStoreOptions> = {}) {
+export function made(options: Partial<TraceStoreOptions> & Partial<TraceStoreSeams> = {}) {
   const time = clock();
-  const store = createTraceStore({ now: time.now, enabled: true, ...options });
+  const { redactor, beforeCommit, ...rest } = options;
+  const store = createTraceStoreWithSeams({ now: time.now, enabled: true, ...rest }, { ...(redactor === undefined ? {} : { redactor }), ...(beforeCommit === undefined ? {} : { beforeCommit }) });
   return { store, time };
 }
 

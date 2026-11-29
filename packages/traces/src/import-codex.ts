@@ -176,7 +176,10 @@ export function importCodex(input: { readonly rollout: string; readonly stream?:
     if (turn.aborted) return known('cancelled');
     if (stream === undefined) return gap('not_in_feed');
     if (!joined) return gap('malformed');
-    return stream.turns[index] as Known<Outcome>;
+    // The streams are joined only when both hold the same number of turns, so a turn that is not there is a fault of this importer, and it says so.
+    const outcome = stream.turns[index];
+    if (outcome === undefined) throw new RangeError(`codex: the stream has no turn ${index} though it was joined`);
+    return outcome;
   };
 
   const calls: CallInput[] = [];
