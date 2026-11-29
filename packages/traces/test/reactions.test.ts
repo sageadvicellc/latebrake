@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { known } from '../src/known.js';
 import { REACTION_MENU } from '../src/vocab.js';
-import { call, DAY, input, made, recorded, START } from './store-support.js';
+import { call, DAY, input, made, recorded, START, tool } from './store-support.js';
 
 const value = <T>(result: { ok: true; value: T } | { ok: false; code: string }): T => {
   assert.ok(result.ok, JSON.stringify(result));
@@ -96,14 +96,16 @@ test('a reaction on a trace that grows later is on the same call, and new calls 
   assert.deepEqual(view.calls.map(item => [item.call, item.reaction?.emoji ?? null]), [[1, GOOD], [3, null]]);
 });
 
-test('expiry removes a trace that is older than the retention period, by its last event, and keeps the others', () => {
+test('expiry removes a trace that is older than the retention period, counted from its last write, and keeps the others', () => {
   const { store, time } = made();
-  recorded(store, { session: 'old', calls: [call('c1', { endedAt: known(START) })] });
-  recorded(store, { session: 'mid', calls: [call('c1', { endedAt: known(START + 10 * DAY) })] });
-  recorded(store, { session: 'new', calls: [call('c1', { endedAt: known(START + 29 * DAY) })] });
+  recorded(store, { session: 'old' });
+  time.set(START + 10 * DAY);
+  recorded(store, { session: 'mid' });
+  time.set(START + 29 * DAY);
+  recorded(store, { session: 'new' });
   time.set(START + 31 * DAY);
   assert.deepEqual(store.expire(), { removed: 1 });
-  assert.deepEqual(value(store.person.listTraces({})).traces.map(item => item.trace), ['t-new', 't-mid']);
+  assert.deepEqual(value(store.person.listTraces({})).traces.map(item => item.trace), ['t-mid', 't-new']);
   time.set(START + 40 * DAY + 1);
   assert.deepEqual(store.expire(), { removed: 1 });
   assert.deepEqual(store.expire(), { removed: 0 });
@@ -257,4 +259,67 @@ test('the settings are changed by the person, each in its own word, and a bad va
   assert.deepEqual(store.person.setCaptureText('yes' as never), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'setting' });
   assert.deepEqual(store.person.setEnabled(1 as never), { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'setting' });
   assert.equal(store.person.settings().toolDetail, 'names');
+});
+
+test('the age of a trace is counted from the clock of the store at its last write, so a log that is 45 days old lives 30 days from its import', () => {
+  const { store, time } = made();
+  const old = START - 45 * DAY;
+  recorded(store, { calls: [call('c1', { startedAt: known(old - 2000), endedAt: known(old) })] });
+  assert.deepEqual(store.expire(), { removed: 0 });
+  time.set(START + 30 * DAY);
+  assert.deepEqual(store.expire(), { removed: 0 });
+  time.set(START + 30 * DAY + 1);
+  assert.deepEqual(store.expire(), { removed: 1 });
+});
+
+test('a time in the far future does not keep a trace: it expires on schedule, and the time of its event is cut to five minutes after the clock', () => {
+  const { store, time } = made();
+  const future = Date.UTC(9999, 11, 31);
+  const trace = recorded(store, { calls: [call('c1', { startedAt: known(future - 1000), endedAt: known(future) })] });
+  const raw = value(store.person.rawLines(trace));
+  const event = JSON.parse(raw.facts[1] ?? '') as Record<string, unknown>;
+  assert.equal(event['at'], START + 5 * 60 * 1000);
+  assert.deepEqual(event['endedAt'], { known: true, value: future }, 'the time that the feed gave stays in the call');
+  assert.equal(value(store.person.readTrace(trace)).lastEventAt, START + 5 * 60 * 1000);
+  time.set(START + 400 * DAY);
+  assert.deepEqual(store.expire(), { removed: 1 });
+});
+
+test('a call time of 1 is kept as it is in the event, and the trace still lives its 30 days from the write', () => {
+  const { store, time } = made();
+  const trace = recorded(store, { calls: [call('c1', { startedAt: known(0), endedAt: known(1) })] });
+  assert.equal(value(store.person.readTrace(trace)).lastEventAt, 1);
+  assert.deepEqual(store.expire(), { removed: 0 });
+  time.set(START + 31 * DAY);
+  assert.deepEqual(store.expire(), { removed: 1 });
+});
+
+test('every time that gives an event its time is cut to the range from 0 to five minutes after the clock, for a call and for a tool call', () => {
+  const { store } = made();
+  const limit = START + 5 * 60 * 1000;
+  const trace = recorded(store, { calls: [call('c1', { endedAt: known(253_402_300_799_999) }), call('c2', { endedAt: known(limit + 1) }), call('c3', { endedAt: known(limit) })], tools: [tool({ call: 'c1', at: Date.UTC(9999, 0, 1) }), tool({ call: 'c3', at: 0 })] });
+  const raw = value(store.person.rawLines(trace));
+  assert.deepEqual(raw.facts.slice(1).map(line => (JSON.parse(line) as { at: number }).at), [limit, limit, limit, limit, 0]);
+});
+
+test('a reaction counts as a write: the age restarts at the reaction, and a duplicate record does not restart it', () => {
+  const { store, time } = made();
+  const trace = recorded(store);
+  time.set(START + 20 * DAY);
+  store.feed.record(input());
+  value(store.person.react({ trace, call: 1, emoji: GOOD }));
+  value(store.person.unpin(trace));
+  time.set(START + 45 * DAY);
+  assert.deepEqual(store.expire(), { removed: 0 }, 'only 25 days since the reaction');
+  time.set(START + 50 * DAY + 1);
+  assert.deepEqual(store.expire(), { removed: 1 });
+});
+
+test('a record that writes nothing new leaves the age of the trace alone', () => {
+  const { store, time } = made();
+  recorded(store);
+  time.set(START + 20 * DAY);
+  assert.equal(value(store.feed.record(input())).written, 0);
+  time.set(START + 31 * DAY);
+  assert.deepEqual(store.expire(), { removed: 1 });
 });

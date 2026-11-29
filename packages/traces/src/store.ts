@@ -129,6 +129,7 @@ export interface TraceStore {
 }
 
 const DAY = 86_400_000;
+const FUTURE_MS = 5 * 60 * 1000;
 const RAW_TEXT_LIMIT = 16 * 1024 * 1024;
 const hash = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 32);
 
@@ -172,13 +173,12 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
   const storeBytes = (): number => [...traces.values()].reduce((sum, trace) => sum + bytesOf(trace), 0);
   const runCount = (): number => new Set([...traces.values()].map(trace => trace.run)).size;
   const keystones = (): TraceState[] => [...traces.values()].filter(trace => trace.pinned);
-  const lastEventAt = (trace: TraceState): number => trace.events.reduce((latest, event) => (event.at > latest ? event.at : latest), trace.events.length === 0 ? trace.createdAt : 0);
 
   function expire(except?: string): { removed: number } {
     const edge = now() - settings.retentionDays * DAY;
     let removed = 0;
     for (const [id, trace] of [...traces]) {
-      if (trace.pinned || id === except || lastEventAt(trace) >= edge) continue;
+      if (trace.pinned || id === except || trace.writtenAt >= edge) continue;
       traces.delete(id);
       removed += 1;
     }
@@ -221,8 +221,10 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
         if (![...traces.values()].some(trace => trace.run === input.run) && runCount() >= caps.groups) return full('groups');
       }
       const at0 = now();
+      /** A time of a feed that gives an event its time is kept in the range from 0 to five minutes after the clock, so no engine log can make a trace live longer or sort it into the future. The times of the call itself stay as the feed gave them. */
+      const clampTime = (time: number): number => Math.min(Math.max(time, 0), at0 + FUTURE_MS);
       const draft: TraceState = existing ?? {
-        id, engine: input.engine, harness: input.harness, session: input.session, run: input.run, route: input.route, createdAt: at0, feeds: [], events: [], texts: [], writes: new Map(),
+        id, engine: input.engine, harness: input.harness, session: input.session, run: input.run, route: input.route, createdAt: at0, writtenAt: at0, feeds: [], events: [], texts: [], writes: new Map(),
         nextSeq: 1, nextTextSeq: 1, pinned: false, textDeleted: false, eventBytes: 0, textBytes: 0,
       };
       const feeds = [...new Set([...draft.feeds, ...input.feeds])];
@@ -255,7 +257,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
         const write = hash(`call:${call.key}`);
         const found = seen(write);
         if (found !== undefined) { duplicates += 1; continue; }
-        const at = isKnown(call.endedAt) ? call.endedAt.value : isKnown(call.startedAt) ? call.startedAt.value : at0;
+        const at = clampTime(isKnown(call.endedAt) ? call.endedAt.value : isKnown(call.startedAt) ? call.startedAt.value : at0);
         const number = seq;
         seq += 1;
         const prompt = textMark(call.prompt, number, at, 'prompt'), response = textMark(call.response, number, at, 'reply');
@@ -277,7 +279,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
         const owner = tool.call === null ? undefined : seen(hash(`call:${tool.call}`));
         // The sequence number of an event is its place in the file, counted from 1, so the owner is found by its place.
         const callEvent = owner === undefined ? undefined : owner <= draft.events.length ? draft.events[owner - 1] : events[owner - 1 - draft.events.length];
-        const at = tool.at ?? (callEvent?.at ?? at0);
+        const at = clampTime(tool.at ?? (callEvent?.at ?? at0));
         const number = seq;
         seq += 1;
         let counts = NO_REDACTIONS;
@@ -311,6 +313,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
 
       // The write is whole: nothing above changed the store.
       draft.feeds = feeds;
+      if (events.length > 0) draft.writtenAt = at0;
       draft.events.push(...events);
       draft.texts.push(...texts);
       for (const [write, number] of writes) draft.writes.set(write, number);
@@ -363,6 +366,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
     trace.writes.set(event.write, seq);
     trace.nextSeq = seq + 1;
     trace.eventBytes += added;
+    trace.writtenAt = event.at;
     if (wanted !== null) trace.pinned = true;
     return answer({ trace: trace.id, call, emoji: wanted, seq, changed: true });
   }

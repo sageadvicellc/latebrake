@@ -60,6 +60,8 @@ export interface TraceSummary {
   readonly feeds: readonly Feed[];
   readonly firstEventAt: number;
   readonly lastEventAt: number;
+  /** The time of the last write or reaction, by the clock of the store. Retention counts from this time. */
+  readonly writtenAt: number;
   /** How many model calls the trace holds. */
   readonly callCount: number;
   readonly pinned: boolean;
@@ -154,7 +156,7 @@ export function summaryOf(trace: TraceState): TraceSummary {
   return Object.freeze({
     trace: trace.id, engine: trace.engine, harness: trace.harness, session: trace.session, run: trace.run, route: trace.route, feeds: Object.freeze([...trace.feeds]),
     firstEventAt: trace.events.length === 0 ? trace.createdAt : first, lastEventAt: trace.events.length === 0 ? trace.createdAt : last,
-    callCount: trace.events.filter(isCall).length, pinned: trace.pinned, reactedCalls: reacted, redactions: redactionsOf(trace),
+    writtenAt: trace.writtenAt, callCount: trace.events.filter(isCall).length, pinned: trace.pinned, reactedCalls: reacted, redactions: redactionsOf(trace),
   });
 }
 

@@ -74,6 +74,8 @@ export interface TraceState {
   readonly run: string;
   readonly route: Route;
   readonly createdAt: number;
+  /** The time of the last write or reaction, by the clock of the store. Retention counts from it, and never from a time that an engine log gave. */
+  writtenAt: number;
   feeds: Feed[];
   readonly events: StoredEvent[];
   readonly texts: TextRecord[];
