@@ -321,10 +321,10 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
           return old;
         };
         const model = pick(stored.model, isKnown(call.model) ? modelName(call.model.value) : call.model);
-        const tokens = {
+        const tokens = Object.freeze({
           input: pick(stored.tokens.input, call.tokens.input), output: pick(stored.tokens.output, call.tokens.output), cacheRead: pick(stored.tokens.cacheRead, call.tokens.cacheRead),
           cacheWrite: pick(stored.tokens.cacheWrite, call.tokens.cacheWrite), reasoning: pick(stored.tokens.reasoning, call.tokens.reasoning),
-        };
+        });
         const startedAt = pick(stored.startedAt, call.startedAt), endedAt = pick(stored.endedAt, call.endedAt), outcome = pick(stored.outcome, call.outcome);
         const optional = (old: number | null, incoming: number | null): number | null => {
           if (incoming === null) return old;

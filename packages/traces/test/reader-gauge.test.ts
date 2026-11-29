@@ -2,9 +2,9 @@
 // is the person's own act, so the object that a Gauge holds has no call that writes. Every call asks the grants again, so a revoke takes effect at once.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { known } from '../src/known.js';
+import { gap, known } from '../src/known.js';
 import { REACTION_MENU } from '../src/vocab.js';
-import { access, call, made, recorded } from './store-support.js';
+import { access, call, input, made, recorded } from './store-support.js';
 import { walkFrozen } from './support.js';
 
 const value = <T>(result: { ok: true; value: T } | { ok: false; code: string }): T => {
@@ -242,4 +242,21 @@ test('a getter on the answer of the check is read once, and an answer whose ok c
   const gauge = store.gauge({ engines: ['claude-code'], check: () => ({ get ok() { reads += 1; return reads > 1; } }) });
   assert.equal(gauge.readTrace('t-cc-1').ok, false);
   assert.equal(reads, 1);
+});
+
+test('a call that was filled in place is frozen all the way down too, and a Gauge cannot overwrite its token counts', () => {
+  const { store } = made();
+  const partial = call('c1', {
+    model: gap('not_in_feed'), startedAt: gap('not_in_feed'), endedAt: gap('not_finished'), outcome: gap('not_reported'), prompt: gap('not_in_feed'), response: gap('not_in_feed'),
+    tokens: { input: gap('not_in_feed'), output: gap('not_in_feed'), cacheRead: gap('not_in_feed'), cacheWrite: gap('not_in_feed'), reasoning: gap('not_in_feed') },
+  });
+  recorded(store, { session: 'cc-1', calls: [partial] });
+  const done = store.feed.record(input({ session: 'cc-1', calls: [call('c1', { prompt: known('p'), response: known('r') })] }));
+  assert.ok(done.ok && done.value.updated === 1);
+  const gauge = store.gauge(access({ facts: ['claude-code'] }));
+  const view = value(gauge.readTrace('t-cc-1'));
+  assert.ok(walkFrozen(view, 'trace') > 20);
+  assert.throws(() => { (view.calls[0]!.tokens as { input: unknown }).input = 1; }, TypeError);
+  assert.throws(() => { (view.calls[0]!.tokens.output as { value: number }).value = 1; }, TypeError);
+  assert.deepEqual(value(store.person.readTrace('t-cc-1')).calls[0]?.tokens.output, known(20));
 });
