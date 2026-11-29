@@ -131,8 +131,37 @@ test('a reacted trace is pinned, and expiry never removes it, at any age', () =>
   assert.equal(store.person.readTrace(trace).ok, true);
   assert.deepEqual(value(store.person.listKeystones({})).traces.map(item => item.trace), [trace]);
   value(store.person.unpin(trace));
+  // An unpinned trace gets a fresh retention from the day of the unpin, so a keystone is never lost the moment that it is let go.
+  assert.deepEqual(store.expire(), { removed: 0 });
+  time.set(START + 400 * DAY + 29 * DAY);
+  assert.deepEqual(store.expire(), { removed: 0 });
+  time.set(START + 400 * DAY + 31 * DAY);
   assert.deepEqual(store.expire(), { removed: 1 });
   assert.equal(store.person.readTrace(trace).ok, false);
+});
+
+test('a keystone that is unpinned after 100 days gets a fresh 30 days from the unpin', () => {
+  const { store, time } = made();
+  const trace = recorded(store, { calls: [call('c1', { endedAt: known(START) })] });
+  value(store.person.react({ trace, call: 1, emoji: BAD }));
+  time.set(START + 100 * DAY);
+  assert.deepEqual(store.expire(), { removed: 0 });
+  value(store.person.unpin(trace));
+  assert.deepEqual(store.expire(), { removed: 0 });
+  time.set(START + 100 * DAY + 29 * DAY);
+  assert.deepEqual(store.expire(), { removed: 0 });
+  assert.equal(store.person.readTrace(trace).ok, true);
+  time.set(START + 100 * DAY + 31 * DAY);
+  assert.deepEqual(store.expire(), { removed: 1 });
+});
+
+test('an unpin of a trace that was not pinned does not refresh its age', () => {
+  const { store, time } = made();
+  const trace = recorded(store, { calls: [call('c1', { endedAt: known(START) })] });
+  time.set(START + 20 * DAY);
+  value(store.person.unpin(trace));
+  time.set(START + 31 * DAY);
+  assert.deepEqual(store.expire(), { removed: 1 });
 });
 
 test('a pinned trace keeps its facts and its text', () => {

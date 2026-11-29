@@ -557,6 +557,8 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       if (!isTraceId(id)) return invalid('trace');
       const trace = traces.get(id);
       if (trace === undefined) return unknown();
+      // A trace that was pinned for a long time gets a fresh retention from the day of the unpin. A trace that was not pinned keeps its age.
+      if (trace.pinned) trace.writtenAt = now();
       trace.pinned = false;
       return answer({ trace: id, pinned: false as const });
     },
