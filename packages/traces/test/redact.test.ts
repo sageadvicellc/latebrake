@@ -1,0 +1,133 @@
+// The redaction pass: home paths become `~`, and email addresses, phone numbers, and token-shaped strings become `[redacted]`. Every replacement is counted. Test values are fake, and the token shapes are built at run time.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { NO_REDACTIONS, addCounts, redact } from '../src/redact.js';
+import { looksLikeSecret } from '../../gauge-manifest/src/secrets.js';
+
+const run = (text: string) => redact(text);
+
+test('a text with nothing to hide comes back as it was, with no count', () => {
+  const result = run('Reply with the single word: ok. Version 0.166.0 at 2026-11-29 12:00, 912450 tokens.');
+  assert.equal(result.text, 'Reply with the single word: ok. Version 0.166.0 at 2026-11-29 12:00, 912450 tokens.');
+  assert.deepEqual(result.counts, { homePath: 0, email: 0, phone: 0, token: 0 });
+  assert.equal(result.total, 0);
+  assert.equal(Object.isFrozen(result), true);
+  assert.equal(Object.isFrozen(result.counts), true);
+  assert.deepEqual(redact(''), { text: '', counts: NO_REDACTIONS, total: 0 });
+});
+
+test('a home folder path loses the home folder and keeps the rest, on macOS, Linux, and Windows', () => {
+  assert.equal(run('open /Users/fixture-user/project/src/a.ts now').text, 'open ~/project/src/a.ts now');
+  assert.equal(run('open /home/fixture-user/project/a.ts').text, 'open ~/project/a.ts');
+  assert.equal(run('at /Users/fixture-user').text, 'at ~');
+  assert.equal(run('at "/Users/fixture.user/x"').text, 'at "~/x"');
+  assert.equal(run('C:\\Users\\fixture-user\\project\\a.ts').text, '~\\project\\a.ts');
+  assert.equal(run('{"p":"C:\\\\Users\\\\fixture-user\\\\a.ts"}').text, '{"p":"~\\\\a.ts"}');
+  assert.equal(run('c:/Users/fixture-user/a.ts').text, '~/a.ts');
+  assert.equal(run('file:///Users/fixture-user/a.ts').text, 'file://~/a.ts');
+  assert.equal(run('see /Users/fixture-user, then /home/other-user.').text, 'see ~, then ~.');
+  const many = run('/Users/a1/x /Users/b2/y (/home/c3/z)');
+  assert.equal(many.text, '~/x ~/y (~/z)');
+  assert.equal(many.counts.homePath, 3);
+});
+
+test('a path that is not a home folder is left alone', () => {
+  for (const text of ['/usr/local/bin/node', '/Users', '/Users/', '/foo/home/bar', 'a/Users/b', '/Users/Shared/data', '~/project/a.ts', '/var/log/system.log']) assert.equal(run(text).text, text, text);
+});
+
+test('the home folders that the core gives are hidden too, and a longer name that starts the same is not', () => {
+  const result = redact('in /Volumes/Data/fixture-user/work and /Volumes/Data/fixture-user2/work', { homes: ['/Volumes/Data/fixture-user'] });
+  assert.equal(result.text, 'in ~/work and /Volumes/Data/fixture-user2/work');
+  assert.equal(result.counts.homePath, 1);
+  // A home that is too short, or not text, is ignored, so it cannot damage every text.
+  assert.equal(redact('/a/b', { homes: ['/a', '', 5 as unknown as string] }).text, '/a/b');
+});
+
+test('an email address becomes a marker, and the count says how many', () => {
+  const result = run('mail fixture.person@example.invalid and Other+tag@sub.example.invalid today');
+  assert.equal(result.text, 'mail [redacted] and [redacted] today');
+  assert.equal(result.counts.email, 2);
+  assert.equal(run('not@an-email and @mention and a@b').text, 'not@an-email and @mention and a@b');
+});
+
+test('a phone number becomes a marker, in the common written forms', () => {
+  for (const phone of ['+1 (555) 010-0199', '(555) 010-0199', '555-010-0199', '555.010.0199', '555 010 0199', '+44 20 7946 0958', '+15550100199', '+1-555-010-0199']) {
+    const result = run(`call ${phone} now`);
+    assert.equal(result.text, 'call [redacted] now', phone);
+    assert.equal(result.counts.phone, 1, phone);
+  }
+});
+
+test('a number that is not a phone number is left alone', () => {
+  for (const text of ['2026-11-29', '2026-11-29T12:00:00Z', '0.166.0', '192.168.100.200', '10.0.0.1', '1700000000000', '912450 and 40211', '1,234,567', 'v1.2.3-beta.4', '12:30:45', '555-0199', 'sha 0123456789abcdef0123456789abcdef01234567']) {
+    assert.equal(run(text).text, text, text);
+  }
+});
+
+test('every token shape that the manifest scan finds is replaced too, whole', () => {
+  const key = '-----BEGIN ' + 'RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\n-----END ' + 'RSA PRIVATE KEY-----';
+  const samples: Record<string, string> = {
+    github: `gh${'p_'}${'a1B2'.repeat(9)}`,
+    github2: `gh${'s_'}${'x'.repeat(24)}`,
+    access: `AK${'IA'}ABCDEFGHIJKLMNOP`,
+    secretKey: `sk${'-'}${'a'.repeat(24)}`,
+    slack: `xo${'xb-'}1234567890-abcdef`,
+    jwt: `ey${'J'}${'a'.repeat(10)}.${'b'.repeat(12)}.${'c'.repeat(12)}`,
+    longRun: 'Ab1'.repeat(11),
+    key,
+  };
+  for (const [name, sample] of Object.entries(samples)) {
+    assert.equal(looksLikeSecret(sample), true, `${name}: the manifest scan finds it`);
+    const result = run(`before ${sample} after`);
+    assert.equal(result.text, 'before [redacted] after', name);
+    assert.equal(result.counts.token, 1, name);
+    assert.equal(result.total, 1, name);
+  }
+});
+
+test('a private key block is cut whole, also when its end line is missing', () => {
+  const head = '-----BEGIN ' + 'PRIVATE KEY-----';
+  assert.equal(run(`a ${head}\nAAAA\nBBBB\n-----END ` + 'PRIVATE KEY----- z').text, 'a [redacted] z');
+  assert.equal(run(`a ${head}\nAAAA\nBBBB`).text, 'a [redacted]');
+});
+
+test('a long run that has one case or no digit is not a token', () => {
+  for (const text of ['a'.repeat(64), 'A1'.repeat(20), 'abcdefghijklmnopqrstuvwxyzabcdefghijkl', 'ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKL']) assert.equal(run(text).text, text, text);
+});
+
+test('each kind is counted apart, and the total is their sum', () => {
+  const token = `sk${'-'}${'z'.repeat(24)}`;
+  const result = run(`/Users/fixture-user/a fixture.person@example.invalid +1 (555) 010-0199 ${token} /home/other-user/b`);
+  assert.equal(result.text, '~/a [redacted] [redacted] [redacted] ~/b');
+  assert.deepEqual(result.counts, { homePath: 2, email: 1, phone: 1, token: 1 });
+  assert.equal(result.total, 5);
+});
+
+test('a second pass finds nothing more, so a redacted text is stable', () => {
+  const once = run(`/Users/fixture-user/a fixture.person@example.invalid +1 (555) 010-0199 sk${'-'}${'z'.repeat(24)}`);
+  const twice = run(once.text);
+  assert.equal(twice.text, once.text);
+  assert.equal(twice.total, 0);
+});
+
+test('the counts add up across several texts', () => {
+  const sum = addCounts({ homePath: 1, email: 2, phone: 0, token: 3 }, { homePath: 4, email: 0, phone: 5, token: 1 });
+  assert.deepEqual(sum, { homePath: 5, email: 2, phone: 5, token: 4 });
+  assert.equal(Object.isFrozen(sum), true);
+  assert.equal(Object.isFrozen(NO_REDACTIONS), true);
+});
+
+test('a hostile text takes time in proportion to its length, so a long input cannot stall the core', () => {
+  const inputs = ['a'.repeat(1_000_000), 'a.'.repeat(500_000), '-'.repeat(1_000_000), '1 '.repeat(500_000), '/Users/'.repeat(100_000), 'x@'.repeat(300_000), `${'a'.repeat(500_000)}@`, '-----BEGIN PRIVATE KEY-----'.repeat(40_000)];
+  for (const input of inputs) {
+    const started = process.hrtime.bigint();
+    redact(input);
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.ok(ms < 2000, `${input.slice(0, 12)} took ${ms} ms`);
+  }
+});
+
+test('Unicode text, emoji, and lone surrogates pass through the pass whole', () => {
+  const text = 'caf\u00e9 \u{1F62B} \u6F22\u5B57 \ud800 end';
+  assert.equal(run(text).text, text);
+});
