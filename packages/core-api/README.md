@@ -92,7 +92,7 @@ A plan refuses, with nothing changed: a Gauge that is not installed (`UNKNOWN_GA
 3. The Gauge is enabled (`gauge_disabled`). A disabled Gauge holds no active grant.
 4. For a permission whose scope is `engine`, the engine is a text that the manifest lists (`engine_not_listed`). A Gauge that lists one engine reads that engine only, and a Gauge that lists none reads none. For a permission whose scope is `none`, an engine is refused (`invalid_request`).
 5. The Gauge holds a grant for it, else `GAUGE_GRANT_MISSING` with no reason.
-6. `traces.text` is allowed only while `traces.facts` is also held, else the reason `facts_required`. The Traces API owns the pairing at its reader (ticket 714). This check keeps the one enforcement point from allowing a state that the spec forbids.
+6. `traces.text` is allowed only while `traces.facts` is also held, else the reason `facts_required`. The Traces API owns the pairing at its reader: `packages/traces` (ticket 714) asks this check for each engine and pairs the two itself. This check keeps the one enforcement point from allowing a state that the spec forbids.
 
 `invalid_request` is used in four places: a list of names that is not a non-empty list of text with no repeat (plan and revoke); a revoke that names both a list and a group, or neither; a revoke group that is not `traces`; and an engine given for a permission that touches no engine.
 
