@@ -86,10 +86,10 @@ test('readTrace of a trace of 200,000 events, half of them tool calls, takes und
   assert.ok(Date.now() - listStarted < 8000);
 });
 
-test('a write to a store of 20,000 traces does not walk the other traces: 20,000 more writes take under 3 seconds', () => {
+test('a write to a store of 20,000 traces does not walk the other traces: 20,000 new traces and 20,000 more writes take under 4 seconds together', () => {
   const { store } = made();
-  for (let n = 0; n < 20_000; n += 1) store.feed.record(input({ session: `s-${n}`, run: `run-${n % 1000}`, calls: [call('c1')] }));
   const started = Date.now();
+  for (let n = 0; n < 20_000; n += 1) assert.ok(store.feed.record(input({ session: `s-${n}`, run: `run-${n % 1000}`, calls: [call('c1')] })).ok);
   for (let n = 0; n < 20_000; n += 1) assert.ok(store.feed.record(input({ session: `s-${n}`, run: `run-${n % 1000}`, calls: [call('c1'), call(`d${n}`)] })).ok);
-  assert.ok(Date.now() - started < 3000, `20,000 writes took ${Date.now() - started} ms`);
+  assert.ok(Date.now() - started < 4000, `40,000 writes took ${Date.now() - started} ms`);
 });
