@@ -155,6 +155,7 @@ test('a text of 64 MiB, the cap of one field, goes through the pass whole, and a
   assert.equal(result.text.includes('zzzz'), false);
   const run = redact('aB1'.repeat(Math.floor((64 * 1024 * 1024) / 3)));
   assert.equal(run.text, '[redacted]');
+  assert.equal(redact(`sk-${'g'.repeat(64 * 1024 * 1024)}`).counts.token >= 1, true, 'a token prefix in front of a run that fills the field');
 });
 
 test('a token that crosses the edge of a piece of the pass is still found whole', () => {
