@@ -688,3 +688,54 @@ test('any other failure inside a record is GAUGE_TRACE_INTERNAL, not an invalid 
   assert.deepEqual(inTools.store.feed.record(input({ calls: [call('c1', { prompt: gap('not_in_feed'), response: gap('not_in_feed') })], tools: [tool({ name: 'Read' })] })), { ok: false, code: 'GAUGE_TRACE_INTERNAL', reason: 'tools', index: 0 });
   for (const each of [inCalls, first, inTools]) assert.deepEqual(each.store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
 });
+
+const bytesOf = (store: ReturnType<typeof made>['store'], trace: string): { facts: number; text: number } => {
+  const raw = store.person.rawLines(trace);
+  if (!raw.ok) throw new Error('no trace');
+  return { facts: raw.value.facts.reduce((sum, item) => sum + lineBytes(item), 0), text: raw.value.text.reduce((sum, item) => sum + lineBytes(item), 0) };
+};
+
+test('the text that the person deleted frees its bytes in the store, so a record that did not fit before the delete fits after it', () => {
+  const big = { calls: [call('c1', { prompt: known('word '.repeat(800)), response: known('more '.repeat(800)) })] };
+  const probe = made();
+  const a = bytesOf(probe.store, recorded(probe.store, { session: 'a', ...big }));
+  const b = bytesOf(probe.store, recorded(probe.store, { session: 'b', calls: [call('c1', { prompt: gap('not_in_feed'), response: gap('not_in_feed') })] }));
+  assert.ok(a.text > 8000);
+  // The cap holds the first trace whole, and room for half of the second: the second fits only when the text of the first is gone.
+  const { store } = made({ caps: { storeBytes: a.facts + a.text + Math.floor(b.facts / 2) } });
+  const first = recorded(store, { session: 'a', ...big });
+  const quiet = { session: 'b', calls: [call('c1', { prompt: gap('not_in_feed'), response: gap('not_in_feed') })] };
+  assert.deepEqual(store.feed.record(input(quiet)), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'store_bytes' });
+  assert.deepEqual(store.person.deleteText(first), { ok: true, value: { traces: 1 } });
+  assert.equal(store.feed.record(input(quiet)).ok, true);
+});
+
+test('the bytes of a trace whose text was deleted leave the store whole when the trace goes: none stay behind, and none are taken twice', () => {
+  const big = { calls: [call('c1', { prompt: known('word '.repeat(800)), response: known('more '.repeat(800)) })] };
+  const probe = made();
+  const a = bytesOf(probe.store, recorded(probe.store, { session: 'a', ...big }));
+  const sixteen = { session: 'c', calls: Array.from({ length: 16 }, (_, index) => call(`c${index}`)) };
+  const { store } = made({ caps: { storeBytes: a.facts + a.text + 10 } });
+  const first = recorded(store, { session: 'a', ...big });
+  store.person.deleteText(first);
+  store.person.deleteTrace(first);
+  // The store is empty. A record of sixteen calls is larger than the cap, and smaller than the cap with the text of the first added, and the counted total must be zero, not less than zero.
+  assert.deepEqual(store.feed.record(input(sixteen)), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'store_bytes' });
+  assert.equal(store.feed.record(input({ session: 'd', calls: [call('c1', { prompt: gap('not_in_feed'), response: gap('not_in_feed') })] })).ok, true);
+});
+
+test('a group (a run) that has no trace left is free again: after the last trace of a run is deleted, a new run takes its place at the cap', () => {
+  const { store } = made({ caps: { groups: 2 } });
+  const one = recorded(store, { session: 'a', run: 'run-1' });
+  recorded(store, { session: 'b', run: 'run-2' });
+  assert.deepEqual(store.feed.record(input({ session: 'c', run: 'run-3' })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'groups' });
+  store.person.deleteTrace(one);
+  assert.equal(store.feed.record(input({ session: 'c', run: 'run-3' })).ok, true);
+  // A second trace of a run that is still held does not free it when it goes.
+  const { store: other } = made({ caps: { groups: 2 } });
+  recorded(other, { session: 'a', run: 'run-1' });
+  const b2 = recorded(other, { session: 'b', run: 'run-1' });
+  recorded(other, { session: 'c', run: 'run-2' });
+  other.person.deleteTrace(b2);
+  assert.deepEqual(other.feed.record(input({ session: 'd', run: 'run-3' })), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'groups' });
+});

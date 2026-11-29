@@ -384,3 +384,19 @@ test('the same emoji after an unpin is refused when the keystone cap is full, an
   assert.deepEqual(store.person.react({ trace: a, call: 1, emoji: GOOD }), { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'keystones' });
   assert.equal(value(store.person.readTrace(a)).pinned, false);
 });
+
+test('after the text is deleted, the arguments and the output of a tool call read as deleted in every view, and a tool call that never had them stays empty', () => {
+  const { store } = made({ toolDetail: 'full' });
+  const trace = recorded(store, { calls: [call('c1')], tools: [tool({ call: 'c1' }), tool({ call: 'c1', input: null, output: null })] });
+  const before = value(store.person.readTrace(trace));
+  assert.equal(before.calls[0]?.tools[0]?.input?.known, true);
+  value(store.person.deleteText(trace));
+  const view = value(store.person.readTrace(trace));
+  const deleted = { known: false, gap: 'text_deleted' };
+  assert.deepEqual(view.calls[0]?.tools[0]?.input, deleted);
+  assert.deepEqual(view.calls[0]?.tools[0]?.output, deleted);
+  assert.deepEqual(view.tools[0]?.input, deleted);
+  assert.deepEqual(view.tools[0]?.output, deleted);
+  assert.equal(view.tools[1]?.input?.known, false);
+  assert.equal(view.tools[1]?.name, 'Read');
+});

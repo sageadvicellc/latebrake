@@ -342,3 +342,17 @@ test('a text that is cut into pieces gives the same counts as the same secrets i
   const result = redact(text);
   assert.deepEqual([result.counts.phone, result.counts.token], [1, 1]);
 });
+
+test('the length at which a run is a secret is exact: 31 and 32 characters of mixed case with a digit, 63 and 64 of letters, and half letters at 64', () => {
+  const mixed = (length: number): string => 'aB3'.repeat(Math.ceil(length / 3)).slice(0, length);
+  assert.equal(run(`key ${mixed(31)} end`).text, `key ${mixed(31)} end`);
+  assert.equal(run(`key ${mixed(32)} end`).text, 'key [redacted] end');
+  assert.equal(run(`key ${'g'.repeat(63)} end`).text, `key ${'g'.repeat(63)} end`);
+  assert.equal(run(`key ${'g'.repeat(64)} end`).text, 'key [redacted] end');
+  // 32 letters and 32 dashes is half letters, and one letter less is not.
+  assert.equal(run(`key ${'g-'.repeat(32)} end`).text, 'key [redacted] end');
+  assert.equal(run(`key ${'g-'.repeat(31)}-- end`).text, `key ${'g-'.repeat(31)}-- end`);
+  assert.equal(run(`key ${'a'.repeat(31)} end`).text, `key ${'a'.repeat(31)} end`);
+  assert.equal(run(`key ${'a'.repeat(32)} end`).text, 'key [redacted] end');
+  assert.equal(run(`key ${'A1'.repeat(16)} end`).text, `key ${'A1'.repeat(16)} end`);
+});
