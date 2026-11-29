@@ -53,10 +53,11 @@ const PREFIXED = /\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}\b|gh[pousr]_[A-Za-z0-9]{20,}|(?
 const SLACK_HOOK = /(?:https?:\/\/)?hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+/g;
 const BEARER = /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi;
 /**
- * The user name and the password of a URL, then an at sign and a host. The password runs to the last at sign within 256 characters, so an at sign or a slash in it does not end it. A password that starts with a port and a slash
- * (`localhost:3000/api/users@2x.png`) is a host and a path, not a credential. What follows the at sign must be a host: a name, then a port if there is one, then the end of the URL (a slash, a question mark, a hash, a space, a quote, or the end).
+ * The user name and the password of a URL, then an at sign and a host. The user may be empty (`redis://:pw@host`) and has 256 characters at most. The password runs to the last at sign within 1,024 characters, so an at sign or a slash in
+ * it does not end it. A password that starts with a port and a slash (`localhost:3000/api/users@2x.png`) is a host and a path, not a credential. What follows the at sign must be a host: letters of any alphabet, digits, dots,
+ * underscores and dashes, then a port if there is one, then a place where a host ends: a slash, a backslash, a question mark, a hash, a semicolon, a comma (a list of hosts), an ampersand, a bracket, a quote, a space, or the end of the text.
  */
-const URL_CREDENTIAL = /(?<=:\/\/)[^\s/@:]{1,128}:(?!\d{1,5}\/)[^\s]{0,256}@(?=\[|[A-Za-z0-9][A-Za-z0-9.-]*(?::\d{1,5})?(?:[/?#\s"'<>)\]]|\.?$))/g;
+const URL_CREDENTIAL = /(?<=:\/\/)[^\s/@:]{0,256}:(?!\d{1,5}\/)[^\s]{0,1024}@(?=\[|[\p{L}\p{N}._-]+(?::\d{1,5})?(?:[/?#\\;,&)\]"'<>\s]|$))/gu;
 const KEYS = '(?:password|passwd|secret|token|api[_-]?key|apikey|authorization|access[_-]?key)';
 const KEY_DOUBLE = new RegExp(`(?<![A-Za-z])(${KEYS}["']?\\s*[:=]\\s*")(?!\\[redacted\\]")[^"\\n]+(")`, 'gi');
 const KEY_SINGLE = new RegExp(`(?<![A-Za-z])(${KEYS}["']?\\s*[:=]\\s*')(?!\\[redacted\\]')[^'\\n]+(')`, 'gi');
@@ -198,7 +199,7 @@ export function redact(text: string, options: RedactOptions = {}): Redacted {
     const mark = (pattern: RegExp, marker: string | ((...groups: string[]) => string)): void => { const done = swap(current, pattern, marker, scope); current = done.text; token += done.count; };
     mark(SLACK_HOOK, MARKER);
     mark(BEARER, MARKER);
-    mark(URL_CREDENTIAL, `${MARKER}@`);
+    if (current.includes('@')) mark(URL_CREDENTIAL, `${MARKER}@`);
     mark(KEY_DOUBLE, (_all, key, close) => `${key}${MARKER}${close}`);
     mark(KEY_SINGLE, (_all, key, close) => `${key}${MARKER}${close}`);
     mark(KEY_AUTHORIZATION, (_all, key) => `${key}${MARKER}`);

@@ -390,13 +390,6 @@ test('a credential in a URL is still removed when the password holds an at sign,
   ] as const) assert.equal(run(text).text, expected, text);
 });
 
-test('the password of a URL credential may be 256 characters, and a longer one is not read as a credential', () => {
-  const password = 'p/'.repeat(128);
-  assert.equal(password.length, 256);
-  assert.equal(run(`https://user:${password}@host.example.invalid/x`).text, 'https://[redacted]@host.example.invalid/x');
-  assert.equal(run(`https://user:${password}p/@host.example.invalid/x`).text.includes('[redacted]@'), false);
-});
-
 test('an address with a file name, a version, or a number for a domain is not an email: a retina image, a package version, and a scoped name stay', () => {
   for (const text of ['users@2x.png', 'pkg@1.2.3', 'icon@3x.webp and logo@2x.svg', 'lodash@4.17.21']) assert.equal(run(text).text, text, text);
   for (const text of ['write to bob@example.com now', 'bob.smith+tag@mail.example.co.uk', 'x@y.io']) assert.equal(run(text).counts.email, 1, text);
@@ -443,4 +436,40 @@ test('a URL credential needs a host after its at sign: an at sign that ends a te
 
 test('an address whose last label only starts like a file name is an email: a word boundary ends the name of a file', () => {
   for (const text of ['bob@host.maps', 'bob@corp.jsx2', 'bob@site.pngs', 'bob@x.mapping.org']) assert.equal(run(text).counts.email, 1, text);
+});
+
+test('the host rule of a URL credential: every shape, both ways, in one table', () => {
+  const redacted: [string, string][] = [
+    ['redis://:pw@host', 'redis://[redacted]@host'], ['mongodb://u:p@h1:27017,h2:27017/db', 'mongodb://[redacted]@h1:27017,h2:27017/db'], ['mongodb://u:p@h1,h2/db', 'mongodb://[redacted]@h1,h2/db'],
+    ['postgresql://u:pw@h1,h2/db', 'postgresql://[redacted]@h1,h2/db'], ['amqp://u:p@host;vhost', 'amqp://[redacted]@host;vhost'], ['ftp://u:p@host\\path', 'ftp://[redacted]@host\\path'],
+    ['https://u:p@host,next', 'https://[redacted]@host,next'], ['postgres://admin:s3cret@db_primary:5432/app', 'postgres://[redacted]@db_primary:5432/app'], ['redis://:pw@redis_cache:6379', 'redis://[redacted]@redis_cache:6379'],
+    ['mongodb://u:p%40ss@mongo_1/db', 'mongodb://[redacted]@mongo_1/db'], ['https://u:p@HOST_NAME/x', 'https://[redacted]@HOST_NAME/x'], ['https://user:pass@münchen.de/x', 'https://[redacted]@münchen.de/x'],
+    ['https://u:p@-bad/x', 'https://[redacted]@-bad/x'], ['db://u:p@host?ssl=1', 'db://[redacted]@host?ssl=1'], ['db://u:p@host#frag', 'db://[redacted]@host#frag'], ['(db://u:p@host)', '(db://[redacted]@host)'],
+    ['"db://u:p@host"', '"db://[redacted]@host"'], ['<db://u:p@host>', '<db://[redacted]@host>'], ['db://u:p@host&x=1', 'db://[redacted]@host&x=1'], ['db://u:p@host', 'db://[redacted]@host'], ['db://u:p@host.', 'db://[redacted]@host.'],
+    ['db://u:p@[::1]:5432/a', 'db://[redacted]@[::1]:5432/a'], ['https://u:p@w@host.example.invalid/x', 'https://[redacted]@host.example.invalid/x'], ['https://user:pa/ss@host/x', 'https://[redacted]@host/x'],
+  ];
+  const kept = [
+    'http://localhost:3000/api/users@2x.png', 'http://localhost:5173/@vite/client', 'npm i http://registry:4873/pkg@1.2.3', 'http://host:80/path?next=https://other.com/a@b', 'https://example.com:443/a/b/c@d/e', 'import "@scope/pkg"',
+    'https://user:pass@', 'https://user:pass@ and more', 'https://user:pass@/path', 'https://user:pass@"x"',
+  ];
+  for (const [text, expected] of redacted) assert.equal(run(text).text, expected, text);
+  for (const text of kept) assert.equal(run(text).counts.token, 0, text);
+});
+
+test('a URL credential may have a user of 256 characters and a password of 1,024, and a longer one is not read as a credential', () => {
+  const user = (size: number): string => 'u.'.repeat(size / 2);
+  const password = (size: number): string => 'p/'.repeat(size / 2);
+  for (const size of [128, 129, 255, 256]) assert.equal(run(`https://${user(size)}:pw@host.example.invalid/x`).text, 'https://[redacted]@host.example.invalid/x', `user ${size}`);
+  assert.equal(run(`https://${user(258)}:pw@host.example.invalid/x`).text.includes('[redacted]@'), false);
+  for (const size of [256, 257, 1000, 1024]) assert.equal(run(`https://user:${password(size)}@host.example.invalid/x`).text, 'https://[redacted]@host.example.invalid/x', `password ${size}`);
+  assert.equal(run(`https://user:${password(1026)}@host.example.invalid/x`).text.includes('[redacted]@'), false);
+});
+
+test('the URL credential pass takes time in proportion to a 16 MiB hostile text', () => {
+  const size = 16 * 1024 * 1024;
+  for (const input of ['://a:'.repeat(size / 5), `${'://a:'.repeat(size / 5)}@`, '://a:@'.repeat(size / 6), `https://${'u'.repeat(200)}:`.repeat(size / 210)]) {
+    const started = Date.now();
+    redact(input);
+    assert.ok(Date.now() - started < 30_000, `${input.slice(0, 12)} took ${Date.now() - started} ms`);
+  }
 });
