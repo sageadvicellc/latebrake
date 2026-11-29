@@ -137,3 +137,12 @@ test('a time in the session that the store cannot hold is a gap, and the record 
   const done = store.feed.record({ engine: 'opencode', harness: 'plain-harness', session: 'session-1', run: 'run-1', route: 'A', feeds: result.feeds, calls: result.calls, tools: result.tools, skippedLines: 0, truncatedCalls: 0, truncatedTools: 0 });
   assert.equal(done.ok, true);
 });
+
+test('an assistant message whose id is longer than the store allows is skipped and counted', () => {
+  const copy = JSON.parse(session) as { messages: { info: { id: string } }[] };
+  copy.messages[1]!.info.id = 'm'.repeat(300);
+  const result = importOpenCode(JSON.stringify(copy));
+  assert.ok(result.ok);
+  assert.deepEqual(result.calls.map(call => call.key), ['msg_a2', 'msg_a3', 'msg_a4']);
+  assert.equal(result.malformed, 1);
+});
