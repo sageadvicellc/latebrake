@@ -257,3 +257,65 @@ test('an end that the stored call did not have is growth by itself: the copy wit
   assert.deepEqual(store.feed.record(input({ calls: [call('c1', { model: known('model-b'), tokens: withOutput(10), response: known('same') })] })), wrote({ trace: 't-session-1', updated: 1 }));
   assert.deepEqual(value(store.person.readTrace('t-session-1')).calls[0]?.model, known('model-b'));
 });
+
+test('D2: a running call that was stored with a partial reply that ends in half an address, and then comes whole, is replaced although redaction made the text smaller', () => {
+  const half = 'a reply to someone.longname@exa';
+  const whole = 'a reply to someone.longname@example.com';
+  const byEnd = made();
+  recorded(byEnd.store, { calls: [running({ response: known(half), tokens: withOutput(10) })] });
+  assert.deepEqual(byEnd.store.feed.record(input({ calls: [call('c1', { response: known(whole), tokens: withOutput(12) })] })), wrote({ trace: 't-session-1', updated: 1 }));
+  assert.deepEqual(value(byEnd.store.person.readText('t-session-1', { call: 1 })).texts.map(item => item.text), ['hello', 'a reply to [redacted]']);
+  const alone = made();
+  recorded(alone.store, { calls: [running({ response: known(half), tokens: withOutput(10) })] });
+  assert.deepEqual(alone.store.feed.record(input({ calls: [running({ response: known(whole), tokens: withOutput(10) })] })), wrote({ trace: 't-session-1', updated: 1 }), 'with no other field that grows, the longer text is growth');
+});
+
+test('D2: a text that truly shrinks is still older, and a text that shrinks by a redaction that it adds is larger', () => {
+  const { store } = made();
+  recorded(store, { calls: [running({ response: known('a long reply, and more of it'), tokens: withOutput(10) })] });
+  assert.deepEqual(store.feed.record(input({ calls: [running({ response: known('a long'), tokens: withOutput(10) })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  // A text that shrinks and holds a redaction that the stored text did not hold counts as larger, since the redaction hid what it had.
+  assert.deepEqual(store.feed.record(input({ calls: [running({ response: known('a long reply to someone.longname@example.com'), tokens: withOutput(10) })] })), wrote({ trace: 't-session-1', updated: 1 }));
+});
+
+test('D3: an end that moves back, with more output tokens and a longer reply, is growth for a running call (a clock that is skewed), and fewer tokens or a shorter reply is not', () => {
+  const stored = () => call('c1', { outcome: gap('not_reported'), endedAt: known(START + 5000), tokens: withOutput(10), response: known('start') });
+  const back = (over: Parameters<typeof call>[1]) => call('c1', { endedAt: known(START + 4000), ...over });
+  const grew = made();
+  recorded(grew.store, { calls: [stored()] });
+  assert.deepEqual(grew.store.feed.record(input({ calls: [back({ tokens: withOutput(25), response: known('start and more of it') })] })), wrote({ trace: 't-session-1', updated: 1 }));
+  assert.deepEqual(value(grew.store.person.readTrace('t-session-1')).calls[0]?.endedAt, known(START + 4000));
+  const fewer = made();
+  recorded(fewer.store, { calls: [stored()] });
+  assert.deepEqual(fewer.store.feed.record(input({ calls: [back({ tokens: withOutput(5), response: known('start and more of it') })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  const shorter = made();
+  recorded(shorter.store, { calls: [stored()] });
+  assert.deepEqual(shorter.store.feed.record(input({ calls: [back({ tokens: withOutput(25), response: known('st') })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  const same = made();
+  recorded(same.store, { calls: [stored()] });
+  assert.deepEqual(same.store.feed.record(input({ calls: [back({ tokens: withOutput(25), response: known('start') })] })), wrote({ trace: 't-session-1', conflicting: 1 }), 'with no more text, an earlier end is older');
+});
+
+test('D4: a tie with another known field that differs fills the gaps, and reports the field that differs as a conflict', () => {
+  const { store } = made();
+  recorded(store, { calls: [call('c1', { outcome: gap('not_reported'), tokens: { ...call('x').tokens, input: known(10), output: known(10) } })] });
+  const done = store.feed.record(input({ calls: [call('c1', { outcome: known('completed'), tokens: { ...call('x').tokens, input: known(12), output: known(10) } })] }));
+  assert.deepEqual(done, wrote({ trace: 't-session-1', updated: 1, conflicting: 1 }));
+  const view = value(store.person.readTrace('t-session-1'));
+  assert.deepEqual([view.calls[0]?.outcome, view.calls[0]?.tokens.input], [known('completed'), known(10)]);
+});
+
+test('D5: a tie whose text differs in the same number of bytes fills the gap of the model, and keeps the stored text', () => {
+  const { store } = made();
+  recorded(store, { calls: [running({ model: gap('not_in_feed'), response: known('aaaa'), tokens: withOutput(10) })] });
+  assert.deepEqual(store.feed.record(input({ calls: [running({ response: known('bbbb'), tokens: withOutput(10) })] })), wrote({ trace: 't-session-1', updated: 1, conflicting: 1 }));
+  assert.deepEqual(value(store.person.readTrace('t-session-1')).calls[0]?.model, known('test-model'));
+  assert.deepEqual(value(store.person.readText('t-session-1', { call: 1 })).texts.map(item => item.text), ['hello', 'aaaa']);
+});
+
+test('a complete call that differs is never filled in part: nothing of it is written', () => {
+  const { store } = made();
+  recorded(store, { calls: [call('c1', { model: gap('not_in_feed'), tokens: withOutput(10) })] });
+  assert.deepEqual(store.feed.record(input({ calls: [call('c1', { model: known('test-model'), tokens: withOutput(11) })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  assert.deepEqual(value(store.person.readTrace('t-session-1')).calls[0]?.model, gap('not_in_feed'));
+});

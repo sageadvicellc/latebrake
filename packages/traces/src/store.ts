@@ -345,7 +345,7 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
        * its number: each field that the copy knows is taken from the copy, and each field that it does not know stays. Any other copy is read by this rule: a known field stays, a gap that the copy knows is filled, and two known values
        * that differ are a conflict that writes nothing of the call. A call with nothing to add is a duplicate.
        */
-      const again = (stored: CallEvent, call: RecordInput['calls'][number], index: number): 'same' | 'updated' | 'conflicting' => {
+      const again = (stored: CallEvent, call: RecordInput['calls'][number], index: number): 'same' | 'updated' | 'conflicting' | 'updated and conflicting' => {
         // A call is running when its end is a gap, or when its outcome is a gap that says it is not over: `not_finished` or `not_reported`. A gap that is permanent (`not_in_feed`, or an outcome that was not understood) is not.
         const provisional = !isKnown(stored.endedAt) || (!isKnown(stored.outcome) && (stored.outcome.gap === 'not_finished' || stored.outcome.gap === 'not_reported'));
         // The texts of the copy are redacted and cut once, and compared with the stored ones in the unit that is stored: bytes of the text as it is written.
@@ -354,8 +354,21 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
         // one of the two does not know is not compared. Only a newer copy replaces a running call, so an older copy that comes late changes nothing, and a copy that is the same as the stored call fills what is missing and no more.
         const order = (old: number | undefined, incoming: number | undefined): -1 | 0 | 1 => (old === undefined || incoming === undefined ? 0 : incoming > old ? 1 : incoming < old ? -1 : 0);
         const grew = (old: Known<number>, incoming: Known<number>): -1 | 0 | 1 => (!isKnown(old) && isKnown(incoming) ? 1 : order(isKnown(old) ? old.value : undefined, isKnown(incoming) ? incoming.value : undefined));
-        const bytesGrew = (old: Known<TextMark>, incoming: Known<TextMark>): -1 | 0 | 1 => (!isKnown(old) && isKnown(incoming) ? 1 : order(isKnown(old) ? old.value.bytes : undefined, isKnown(incoming) ? incoming.value.bytes : undefined));
-        const moves = [grew(stored.endedAt, call.endedAt), grew(stored.tokens.output, call.tokens.output), bytesGrew(stored.prompt, preparedPrompt.mark), bytesGrew(stored.response, preparedResponse.mark)];
+        // A text that redaction made smaller is not smaller: a reply that was cut in the middle of an address (`someone@exa`) and comes whole (`someone@example.com`) is redacted to fewer bytes. Where the copy has more redactions in
+        // a text than the stored text has, the text is read as larger.
+        const redactionsOf = (role: TextRole, prepared: PreparedText): [number, number] => [textsOf(stored.seq).find(record => record.role === role)?.redactions ?? 0, prepared.counts.homePath + prepared.counts.email + prepared.counts.phone + prepared.counts.token];
+        const bytesGrew = (old: Known<TextMark>, role: TextRole, prepared: PreparedText): -1 | 0 | 1 => {
+          const incoming = prepared.mark;
+          if (!isKnown(old) && isKnown(incoming)) return 1;
+          const move = order(isKnown(old) ? old.value.bytes : undefined, isKnown(incoming) ? incoming.value.bytes : undefined);
+          if (move >= 0) return move;
+          const [was, now] = redactionsOf(role, prepared);
+          return now > was ? 1 : move;
+        };
+        const moves = [grew(stored.endedAt, call.endedAt), grew(stored.tokens.output, call.tokens.output), bytesGrew(stored.prompt, 'prompt', preparedPrompt), bytesGrew(stored.response, 'reply', preparedResponse)];
+        // An end that moves back while the output tokens and the reply grow is a clock that is skewed, and it is read as growth, for a call that is running. Fewer tokens, or a reply that is not larger, is not.
+        const tie = moves.every(move => move === 0);
+        if (provisional && moves[0] === -1 && moves[1] === 1 && (moves[2] as number) >= 0 && moves[3] === 1) moves[0] = 0;
         const newer = moves.every(move => move >= 0) && moves.some(move => move > 0);
         const replace = provisional && newer;
         let filled = false, conflict = false, differs = false;
@@ -399,8 +412,8 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
           return prepared.mark;
         };
         const prompt = text(stored.prompt, call.prompt, 'prompt'), response = text(stored.response, call.response, 'reply');
-        // A copy that is not a replacement is vetoed whole by a field that differs.
-        if (differs) return 'conflicting';
+        // A copy that is not a replacement is vetoed whole by a field that differs. A copy that is a tie with a running call is not: it fills the gaps, and the field that differs is reported as a conflict.
+        if (differs && !(tie && provisional && filled)) return 'conflicting';
         if (!filled) return 'same';
         const at = isKnown(endedAt) ? clampTime(endedAt.value) : isKnown(startedAt) ? clampTime(startedAt.value) : stored.at;
         const next: CallEvent = { ...stored, at, model, tokens, startedAt, endedAt, firstOutputAt, outcome, prompt, response, reasoningChars, redactions: counts };
@@ -408,7 +421,7 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
         replacements.set(stored.seq, Object.freeze(next));
         for (const item of fresh) emitText(item.prepared, stored.seq, at, item.role);
         for (const old of removedTexts) if (old.event === stored.seq) { textBytes -= lineBytes(textLine(old)); }
-        return 'updated';
+        return differs ? 'updated and conflicting' : 'updated';
       };
 
       const where: { part: 'calls' | 'tools'; index: number } = { part: 'calls', index: 0 };
@@ -494,7 +507,7 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
           if (stored?.kind !== 'call') { conflicting += 1; continue; }
           callsInRecord += 1;
           const verdict = again(stored, call, index);
-          if (verdict === 'same') duplicates += 1; else if (verdict === 'updated') updated += 1; else conflicting += 1;
+          if (verdict === 'same') duplicates += 1; else if (verdict === 'updated') updated += 1; else if (verdict === 'updated and conflicting') { updated += 1; conflicting += 1; } else conflicting += 1;
           continue;
         }
         const at = clampTime(isKnown(call.endedAt) ? call.endedAt.value : isKnown(call.startedAt) ? call.startedAt.value : at0);
