@@ -54,6 +54,8 @@ export function importClaudeCode(text: string, options?: ImportOptions): ImportR
   const results = new Map<string, string>();
   let prompt: string | null = null;
   let promptLost = false, lastGroup: Group | undefined;
+  /** The prompt of a side chain (a helper of the engine). It is kept apart, so a helper never sets or replaces the prompt of the main chain. */
+  let sidePrompt: string | null = null;
 
   for (const record of records) {
     if (record === LOST_LINE) {
@@ -67,11 +69,12 @@ export function importClaudeCode(text: string, options?: ImportOptions): ImportR
       if (requestId !== undefined && time !== undefined && !starts.has(requestId)) starts.set(requestId, time);
     } else if (type === 'user') {
       if (own(record, 'isMeta') === true) continue;
+      const side = own(record, 'isSidechain') === true;
       const content = own(obj(record, 'message'), 'content');
-      if (typeof content === 'string') { prompt = content; promptLost = false; }
+      if (typeof content === 'string') { if (side) sidePrompt = content; else { prompt = content; promptLost = false; } }
       else if (Array.isArray(content)) {
         const texts = textBlocks(content);
-        if (texts.length > 0) { prompt = texts.join('\n'); promptLost = false; }
+        if (texts.length > 0) { if (side) sidePrompt = texts.join('\n'); else { prompt = texts.join('\n'); promptLost = false; } }
         if (toolDetail === 'full') {
           for (const block of content) {
             if (!isObj(block) || own(block, 'type') !== 'tool_result') continue;
@@ -86,7 +89,8 @@ export function importClaudeCode(text: string, options?: ImportOptions): ImportR
       if (id === undefined || !usableKey(id)) { malformed += 1; continue; }
       let group = groups.get(id);
       if (group === undefined) {
-        group = { id, prompt, promptLost, requestId: str(record, 'requestId'), model: undefined, usage: undefined, stop: undefined, failed: false, texts: [], tools: [], lastTime: gap('not_in_feed'), textLost: false };
+        const side = own(record, 'isSidechain') === true;
+        group = { id, prompt: side ? sidePrompt : prompt, promptLost: side ? false : promptLost, requestId: str(record, 'requestId'), model: undefined, usage: undefined, stop: undefined, failed: false, texts: [], tools: [], lastTime: gap('not_in_feed'), textLost: false };
         groups.set(id, group);
       }
       lastGroup = group;

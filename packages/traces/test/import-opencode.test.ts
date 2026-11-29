@@ -146,3 +146,12 @@ test('an assistant message whose id is longer than the store allows is skipped a
   assert.deepEqual(result.calls.map(call => call.key), ['msg_a2', 'msg_a3', 'msg_a4']);
   assert.equal(result.malformed, 1);
 });
+
+test('a parent that does not resolve gives a gap and never the last user message, also when the user message comes after the reply', () => {
+  const user = (id: string, text: string) => ({ info: { id, role: 'user', time: { created: 1 } }, parts: [{ type: 'text', text }] });
+  const assistant = (id: string, parentID?: string) => ({ info: { id, role: 'assistant', ...(parentID === undefined ? {} : { parentID }), modelID: 'm', time: { created: 2, completed: 3 }, finish: 'stop', tokens: { input: 1, output: 1, cache: { read: 0, write: 0 }, reasoning: 0 } }, parts: [{ type: 'text', text: 'reply' }] });
+  const messages = [user('u1', 'first'), assistant('a1', 'u9'), assistant('a2', 'u2'), user('u2', 'second'), assistant('a3'), assistant('a4', 'u1')];
+  const result = importOpenCode(JSON.stringify({ messages }));
+  assert.ok(result.ok);
+  assert.deepEqual(result.calls.map(call => [call.key, call.prompt]), [['a1', gap('not_in_feed')], ['a2', gap('not_in_feed')], ['a3', gap('not_in_feed')], ['a4', known('first')]]);
+});

@@ -208,3 +208,23 @@ test('a time in the log that the store cannot hold is a gap, and the record is a
   assert.ok(result.ok);
   assert.deepEqual(result.calls[0]?.endedAt, gap('malformed'));
 });
+
+test('a line of a side chain (a helper of the engine) never sets or replaces the prompt of the main chain, and its own calls carry their own prompt', () => {
+  const side = (record: object) => line({ ...record, isSidechain: true });
+  const text = [
+    user('the main prompt'),
+    side({ type: 'user', message: { role: 'user', content: 'the helper task' } }),
+    side({ type: 'assistant', requestId: 'rs', timestamp: '2026-11-20T10:00:05.000Z', message: { id: 'side-1', model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'helper reply' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 2 } } }),
+    reply('main-1', 'main reply'),
+  ].join('\n');
+  const result = importClaudeCode(text);
+  assert.ok(result.ok);
+  assert.deepEqual(result.calls.map(item => [item.key, item.prompt]), [['side-1', known('the helper task')], ['main-1', known('the main prompt')]]);
+});
+
+test('a helper call with no prompt of its own has a gap, and never the prompt of the main chain', () => {
+  const text = [user('the main prompt'), line({ type: 'assistant', isSidechain: true, requestId: 'rs', timestamp: '2026-11-20T10:00:05.000Z', message: { id: 'side-1', model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'helper reply' }], usage: { input_tokens: 1, output_tokens: 2 } } })].join('\n');
+  const result = importClaudeCode(text);
+  assert.ok(result.ok);
+  assert.deepEqual(result.calls[0]?.prompt, gap('not_in_feed'));
+});

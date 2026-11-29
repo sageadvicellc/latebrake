@@ -50,7 +50,6 @@ export function importOpenCode(text: string, options?: ImportOptions): ImportRes
   const messages = list(document, 'messages') ?? [];
   let malformed = 0;
   const users = new Map<string, string>();
-  let lastUser: string | null = null;
   const calls: CallInput[] = [];
   const tools: ToolInput[] = [];
 
@@ -59,14 +58,14 @@ export function importOpenCode(text: string, options?: ImportOptions): ImportRes
     const info = obj(message, 'info'), parts = list(message, 'parts'), role = str(info, 'role'), id = str(info, 'id');
     if (role === 'user') {
       const prompt = textOf(parts, 'text').join('\n');
-      lastUser = prompt;
       if (id !== undefined) users.set(id, prompt);
       continue;
     }
     if (role !== 'assistant' || id === undefined) continue;
     if (!usableKey(id)) { malformed += 1; continue; }
     const parent = str(info, 'parentID');
-    const prompt = parent !== undefined && users.has(parent) ? users.get(parent) ?? null : lastUser;
+    // The prompt is the message that the call answers, by its parent. A parent that is not known yet, or none, gives no prompt: the last message of the person is not a guess that this importer makes.
+    const prompt = parent !== undefined && users.has(parent) ? users.get(parent) ?? null : null;
     const time = obj(info, 'time'), tokens = obj(info, 'tokens');
     const created = epochMs(own(time, 'created')), completed = epochMs(own(time, 'completed'));
     const reasoning = textOf(parts, 'reasoning');
