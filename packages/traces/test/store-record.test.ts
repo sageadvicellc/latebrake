@@ -442,14 +442,14 @@ test('a call that comes again with other known content is conflicting, it is not
   assert.deepEqual(view.value.calls[0]?.tokens.output, known(20));
 });
 
-test('a call with one more known field and one other known field is conflicting, and nothing of it is written', () => {
+test('a complete call with one more known field and one other known field is conflicting, and nothing of it is written', () => {
   const { store } = made();
-  recorded(store, { calls: [call('c1', { outcome: gap('not_reported') })] });
-  const both = call('c1', { outcome: known('failed'), tokens: { ...call('x').tokens, input: known(11) } });
+  recorded(store, { calls: [call('c1')] });
+  const both = call('c1', { tokens: { ...call('x').tokens, input: known(11), cacheRead: known(5) } });
   assert.deepEqual(store.feed.record(input({ calls: [both] })), wrote({ trace: 't-session-1', conflicting: 1 }));
   const view = store.person.readTrace('t-session-1');
   assert.ok(view.ok);
-  assert.deepEqual(view.value.calls[0]?.outcome, gap('not_reported'));
+  assert.deepEqual(view.value.calls[0]?.tokens.cacheRead, gap('not_in_feed'));
 });
 
 test('a call that comes again with fewer known fields changes nothing and is a duplicate', () => {

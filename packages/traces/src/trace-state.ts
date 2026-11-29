@@ -83,7 +83,7 @@ export interface TraceState {
   truncatedCalls: number;
   truncatedTools: number;
   readonly events: StoredEvent[];
-  readonly texts: TextRecord[];
+  texts: TextRecord[];
   /** The write id of each event that a feed wrote, and the sequence number of its event. */
   readonly writes: Map<string, number>;
   nextSeq: number;

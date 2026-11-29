@@ -308,16 +308,30 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
         return textIndex.get(event) ?? [];
       };
 
+      const removedTexts = new Set<TextRecord>();
       /**
-       * A call that came again. Each field is read by this rule: a known field of the stored call stays, a gap of the stored call that the new copy knows is filled, and two known values that differ are a conflict. A conflict
-       * writes nothing of the call. A call with a field filled is written in its place, with its number. A call with nothing to add is a duplicate.
+       * A call that came again. A call is provisional while its end or its outcome is a gap: it was read while it ran. A copy that has the end known replaces a provisional call, in its place and with its number: each field that
+       * the copy knows is taken from the copy, and each field that it does not know stays. A copy with no end only fills the gaps of a provisional call, and what differs is left as it was. A call that is complete is read by
+       * this rule: a known field stays, a gap that the copy knows is filled, and two known values that differ are a conflict that writes nothing of the call. A call with nothing to add is a duplicate.
        */
       const again = (stored: CallEvent, call: RecordInput['calls'][number]): 'same' | 'updated' | 'conflicting' => {
-        let filled = false, conflict = false;
+        const provisional = !isKnown(stored.endedAt) || !isKnown(stored.outcome);
+        const replace = provisional && isKnown(call.endedAt);
+        let filled = false, conflict = false, differs = false;
         const pick = <T>(old: Known<T>, incoming: Known<T>): Known<T> => {
           if (!isKnown(incoming)) return old;
           if (!isKnown(old)) { filled = true; return incoming; }
-          if (old.value !== incoming.value) conflict = true;
+          if (old.value === incoming.value) return old;
+          if (replace) { filled = true; return incoming; }
+          differs = true;
+          return old;
+        };
+        const optional = (old: number | null, incoming: number | null): number | null => {
+          if (incoming === null) return old;
+          if (old === null) { filled = true; return incoming; }
+          if (old === incoming) return old;
+          if (replace) { filled = true; return incoming; }
+          differs = true;
           return old;
         };
         const model = pick(stored.model, isKnown(call.model) ? modelName(call.model.value) : call.model);
@@ -326,12 +340,6 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
           cacheWrite: pick(stored.tokens.cacheWrite, call.tokens.cacheWrite), reasoning: pick(stored.tokens.reasoning, call.tokens.reasoning),
         });
         const startedAt = pick(stored.startedAt, call.startedAt), endedAt = pick(stored.endedAt, call.endedAt), outcome = pick(stored.outcome, call.outcome);
-        const optional = (old: number | null, incoming: number | null): number | null => {
-          if (incoming === null) return old;
-          if (old === null) { filled = true; return incoming; }
-          if (old !== incoming) conflict = true;
-          return old;
-        };
         const firstOutputAt = optional(stored.firstOutputAt, call.firstOutputAt), reasoningChars = optional(stored.reasoningChars, call.reasoningChars);
         let counts = stored.redactions;
         const fresh: { role: TextRole; prepared: PreparedText }[] = [];
@@ -341,17 +349,24 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
           if (!isKnown(old)) { filled = true; counts = addCounts(counts, prepared.counts); fresh.push({ role, prepared }); return prepared.mark; }
           const kept = textsOf(stored.seq).find(record => record.role === role);
           const same = prepared.record === undefined ? old.value.bytes === 0 : kept !== undefined && kept.text === prepared.record.text && kept.cut === prepared.record.cut;
-          if (!same) conflict = true;
-          return old;
+          if (same) return old;
+          if (!replace) { differs = true; return old; }
+          filled = true;
+          if (kept !== undefined) removedTexts.add(kept);
+          counts = addCounts(counts, prepared.counts);
+          fresh.push({ role, prepared });
+          return prepared.mark;
         };
         const prompt = text(stored.prompt, call.prompt, 'prompt'), response = text(stored.response, call.response, 'reply');
-        if (conflict) return 'conflicting';
+        // A complete call is vetoed whole by a field that differs. A provisional call is not: what can be filled is filled, and what differs is left.
+        if (differs && (!provisional || !filled)) return 'conflicting';
         if (!filled) return 'same';
         const at = isKnown(endedAt) ? clampTime(endedAt.value) : isKnown(startedAt) ? clampTime(startedAt.value) : stored.at;
         const next: CallEvent = { ...stored, at, model, tokens, startedAt, endedAt, firstOutputAt, outcome, prompt, response, reasoningChars, redactions: counts };
         eventBytes += lineBytes(eventLine(next)) - lineBytes(eventLine(stored));
         replacements.set(stored.seq, Object.freeze(next));
         for (const item of fresh) emitText(item.prepared, stored.seq, at, item.role);
+        for (const old of removedTexts) if (old.event === stored.seq) { textBytes -= lineBytes(textLine(old)); }
         return 'updated';
       };
 
@@ -437,6 +452,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       if (events.length > 0 || replacements.size > 0) draft.writtenAt = at0;
       for (const [number, event] of replacements) draft.events[number - 1] = event;
       draft.events.push(...events);
+      if (removedTexts.size > 0) draft.texts = draft.texts.filter(record => !removedTexts.has(record));
       draft.texts.push(...texts);
       for (const [write, number] of writes) draft.writes.set(write, number);
       draft.nextSeq = seq;
