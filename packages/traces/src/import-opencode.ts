@@ -11,7 +11,7 @@ import type { Outcome } from './vocab.js';
  * when a message names no model. It reads nothing else. The session holds the folder, the paths, the project, the slug, the title, the version, and the permissions; none of these keys is named here, so none is copied. The text of an error is
  * not kept either: only that the call failed.
  *
- * A model call is one assistant message. Its prompt is the text of the message that it answers (`parentID`, or the user message before it). Its reply is its text parts.
+ * A model call is one assistant message. Its prompt is the text of the message that it answers, found by `parentID`. A message with no parent, or with a parent that is not known, has no prompt, and the importer does not guess that the last message of the person was it. Its reply is its text parts.
  *
  * Reasoning tokens. OpenCode counts the reasoning tokens inside `tokens.output` and reports 0 in `tokens.reasoning`. A tokenizer is the only way to count tokens in the reasoning text, and the importer has none, so it does not guess a count.
  * A call with a reasoning part and a reported 0 has the gap `lumped_in_output` and the length of the reasoning text in characters (`reasoningChars`), and its `output` includes the reasoning. A call with no reasoning part and a reported 0 has a real 0.

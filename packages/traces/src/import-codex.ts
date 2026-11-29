@@ -176,7 +176,7 @@ export function importCodex(input: { readonly rollout: string; readonly stream?:
     if (turn.aborted) return known('cancelled');
     if (stream === undefined) return gap('not_in_feed');
     if (!joined) return gap('malformed');
-    return stream.turns[index] ?? gap('malformed');
+    return stream.turns[index] as Known<Outcome>;
   };
 
   const calls: CallInput[] = [];

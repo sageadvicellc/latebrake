@@ -8,8 +8,10 @@
  * The pass finds shapes. It cannot find a name, an address, or a secret with no shape inside free text, and it says so: the engine's own log still holds the raw text.
  *
  * Every pattern is linear in the length of the text: the quantifiers are bounded, or each match starts at the edge of its run, so a long hostile text cannot stall the core. A regular expression of the engine also throws on a very
- * long run (a `RangeError` at about 5 MiB), so the text is cut into pieces of about 1 MiB at a line or a space (and anywhere, when 64 KiB hold none), the private key blocks are cut out by a scan of their own, and the long runs are found by
- * a scan that reads one character at a time. A pass of the whole text therefore never throws for the length of its text.
+ * long run (a `RangeError` at about 5 MiB), so the text is cut into pieces of about 1 MiB, at a space, a line, a quote, a comma, or a semicolon where one stands in the last 64 KiB (and anywhere, when none does). A piece reads on
+ * for 4096 characters past its edge and back for 64 before it, and replaces only the matches that start in its own part, so a secret on the edge is found whole by the piece that holds its start, and is never found twice.
+ * The private key blocks are cut out by a scan of their own, and the long runs are found by a scan that reads one character at a time. A pass of the whole text therefore never throws for the length of its text.
+ * A match longer than 4096 characters that stands on an edge is found in its first 4096 characters only, and the rest of it stays in the text. No shape here is that long, except the value of `password=` and of its kind.
  */
 
 export interface RedactionCounts {

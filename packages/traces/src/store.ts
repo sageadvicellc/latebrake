@@ -261,8 +261,8 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
         if (!runs.has(input.run) && runs.size >= caps.groups) return full('groups');
       }
       const at0 = now();
-      /** A time of a feed that gives an event its time is kept in the range from 0 to five minutes after the clock, so no engine log can make a trace live longer or sort it into the future. The times of the call itself stay as the feed gave them. */
-      const clampTime = (time: number): number => Math.min(Math.max(time, 0), at0 + FUTURE_MS);
+      /** A time of a feed that gives an event its time is kept at five minutes after the clock at the most (the record check holds it at 0 or more), so no engine log can make a trace live longer or sort it into the future. The times of the call itself stay as the feed gave them. */
+      const clampTime = (time: number): number => Math.min(time, at0 + FUTURE_MS);
       const draft: TraceState = existing ?? {
         id, engine: input.engine, harness: input.harness, session: input.session, run: input.run, route: input.route, createdAt: at0, writtenAt: at0, feeds: [], droppedBy: new Map(), skippedLines: 0, truncatedCalls: 0, truncatedTools: 0, events: [], texts: [], writes: new Map(),
         nextSeq: 1, nextTextSeq: 1, pinned: false, textDeleted: false, eventBytes: 0, textBytes: 0,

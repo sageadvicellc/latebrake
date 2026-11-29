@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gap, known } from '../src/known.js';
-import { call, input, made, recorded, tool, START } from './store-support.js';
+import { call, made, recorded, tool, START } from './store-support.js';
 
 const value = <T>(result: { ok: true; value: T } | { ok: false; code: string }): T => {
   assert.ok(result.ok, JSON.stringify(result));

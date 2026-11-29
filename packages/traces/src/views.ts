@@ -1,4 +1,4 @@
-import { gap, isKnown, known, type Known } from './known.js';
+import { gap, isKnown, type Known } from './known.js';
 import { tokensPerSecond, totalsOf, type TokenCounts, type Totals } from './model-call.js';
 import { NO_REDACTIONS, addCounts, type RedactionCounts } from './redact.js';
 import type { CallEvent, ReactionEvent, StoredEvent, TextMark, ToolEvent, TraceState } from './trace-state.js';
