@@ -178,7 +178,13 @@ function toolView(trace: TraceState, event: ToolEvent): ToolView {
 
 export function callViews(trace: TraceState): CallView[] {
   const reactions = reactionsOf(trace);
-  const tools = trace.events.filter(isTool);
+  const byCall = new Map<number, ToolView[]>();
+  for (const event of trace.events) {
+    if (!isTool(event) || event.call === null) continue;
+    const view = toolView(trace, event);
+    const list = byCall.get(event.call);
+    if (list === undefined) byCall.set(event.call, [view]); else list.push(view);
+  }
   return trace.events.filter(isCall).map(event => {
     const reaction = reactions.get(event.seq);
     return Object.freeze({
@@ -188,7 +194,7 @@ export function callViews(trace: TraceState): CallView[] {
       redactions: event.redactions,
       reaction: reaction === undefined || reaction.emoji === null ? null : Object.freeze({ emoji: reaction.emoji, at: reaction.at }),
       reactionEvents: reaction?.events ?? 0,
-      tools: Object.freeze(tools.filter(tool => tool.call === event.seq).map(tool => toolView(trace, tool))),
+      tools: Object.freeze(byCall.get(event.seq) ?? []),
     });
   });
 }
@@ -199,7 +205,11 @@ const modelOf = (call: CallView): string | null => (isKnown(call.model) ? call.m
 /** The totals of calls, one row for each model: the models in order of their name, and the calls with no known model last. */
 export function modelRows(calls: readonly CallView[]): ModelRow[] {
   const groups = new Map<string | null, CallView[]>();
-  for (const call of calls) groups.set(modelOf(call), [...(groups.get(modelOf(call)) ?? []), call]);
+  for (const call of calls) {
+    const name = modelOf(call);
+    const group = groups.get(name);
+    if (group === undefined) groups.set(name, [call]); else group.push(call);
+  }
   return [...groups.entries()].sort(([left], [right]) => compareNames(left, right)).map(([model, items]) => Object.freeze({ model, totals: totalsOf(items) }));
 }
 

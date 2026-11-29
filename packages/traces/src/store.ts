@@ -195,38 +195,51 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
   const now = (): number => Math.floor(clock());
 
   const bytesOf = (trace: TraceState): number => factBytesOf(trace) + trace.textBytes;
-  const storeBytes = (): number => [...traces.values()].reduce((sum, trace) => sum + bytesOf(trace), 0);
-  const runCount = (): number => new Set([...traces.values()].map(trace => trace.run)).size;
   const keystones = (): TraceState[] => [...traces.values()].filter(trace => trace.pinned);
+  /** The bytes of every trace, and how many traces each run has. They change with each write, so a write does not walk the other traces. */
+  let totalBytes = 0;
+  const runs = new Map<string, number>();
+  const join = (trace: TraceState): void => { runs.set(trace.run, (runs.get(trace.run) ?? 0) + 1); };
+  /** Takes a trace out of the store, and out of the totals. */
+  function remove(id: string): TraceState | undefined {
+    const trace = traces.get(id);
+    if (trace === undefined) return undefined;
+    traces.delete(id);
+    totalBytes -= bytesOf(trace);
+    const left = (runs.get(trace.run) ?? 1) - 1;
+    if (left <= 0) runs.delete(trace.run); else runs.set(trace.run, left);
+    return trace;
+  }
+  const expiredAt = (): number => now() - settings.retentionDays * DAY;
+  const expirable = (except?: string): TraceState[] => { const edge = expiredAt(); return [...traces.values()].filter(trace => !trace.pinned && trace.id !== except && trace.writtenAt < edge); };
 
   function expire(except?: string): { removed: number } {
-    const edge = now() - settings.retentionDays * DAY;
-    let removed = 0;
-    for (const [id, trace] of [...traces]) {
-      if (trace.pinned || id === except || trace.writtenAt >= edge) continue;
-      traces.delete(id);
-      removed += 1;
-    }
-    return { removed };
+    const gone = expirable(except);
+    for (const trace of gone) remove(trace.id);
+    return { removed: gone.length };
   }
 
-  /** The caps that a write of `extra` bytes to a trace would pass, in order, or `undefined`. `trace` is the trace as it would be. */
-  function overCap(trace: TraceState, events: number, factBytes: number, textBytes: number, existing: TraceState | undefined): CapName | undefined {
-    if (events > caps.traceEvents) return 'trace_events';
-    if (factBytes > caps.traceBytes) return 'trace_bytes';
-    if (textBytes > caps.textBytes) return 'text_bytes';
-    const others = storeBytes() - (existing === undefined ? 0 : bytesOf(existing));
+  /**
+   * The cap that a write would pass, or `undefined`. It changes nothing. `reclaim` is true when the store is over its size cap and the traces that retention would remove make room: the caller then runs retention, after it has
+   * decided to write, so a write that is refused changes nothing.
+   */
+  function overCap(trace: TraceState, events: number, factBytes: number, textBytes: number, existing: TraceState | undefined): { readonly over?: CapName; readonly reclaim: boolean } {
+    if (events > caps.traceEvents) return { over: 'trace_events', reclaim: false };
+    if (factBytes > caps.traceBytes) return { over: 'trace_bytes', reclaim: false };
+    if (textBytes > caps.textBytes) return { over: 'text_bytes', reclaim: false };
     const mine = factBytes + textBytes;
+    const others = totalBytes - (existing === undefined ? 0 : bytesOf(existing));
+    let reclaim = false;
     if (others + mine > caps.storeBytes) {
-      expire(trace.id);
-      const remaining = storeBytes() - (existing === undefined || !traces.has(existing.id) ? 0 : bytesOf(existing));
-      if (remaining + mine > caps.storeBytes) return 'store_bytes';
+      const freed = expirable(trace.id).reduce((sum, item) => sum + bytesOf(item), 0);
+      if (others - freed + mine > caps.storeBytes) return { over: 'store_bytes', reclaim: false };
+      reclaim = true;
     }
     if (trace.pinned) {
       const others2 = keystones().filter(item => item.id !== trace.id).reduce((sum, item) => sum + bytesOf(item), 0);
-      if (others2 + mine > caps.keystoneBytes) return 'keystone_bytes';
+      if (others2 + mine > caps.keystoneBytes) return { over: 'keystone_bytes', reclaim: false };
     }
-    return undefined;
+    return { reclaim };
   }
 
   const feed = {
@@ -243,7 +256,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       if (existing !== undefined && (existing.engine !== input.engine || existing.harness !== input.harness || existing.run !== input.run)) return { ok: false, code: 'GAUGE_TRACE_INVALID', reason: 'mismatch' };
       if (existing === undefined) {
         if (traces.size >= caps.traces) return full('traces');
-        if (![...traces.values()].some(trace => trace.run === input.run) && runCount() >= caps.groups) return full('groups');
+        if (!runs.has(input.run) && runs.size >= caps.groups) return full('groups');
       }
       const at0 = now();
       /** A time of a feed that gives an event its time is kept in the range from 0 to five minutes after the clock, so no engine log can make a trace live longer or sort it into the future. The times of the call itself stay as the feed gave them. */
@@ -338,10 +351,12 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       if (events.length === 0 && existing !== undefined && feeds.length === existing.feeds.length) return { ok: true, value: { trace: id, written: 0, duplicates, ...counts } };
 
       const projected: TraceState = { ...draft, feeds, eventBytes: draft.eventBytes + eventBytes, textBytes: draft.textBytes + textBytes };
-      const over = overCap(projected, draft.events.length + events.length, factBytesOf(projected), projected.textBytes, existing);
-      if (over !== undefined) return full(over);
+      const room = overCap(projected, draft.events.length + events.length, factBytesOf(projected), projected.textBytes, existing);
+      if (room.over !== undefined) return full(room.over);
 
-      // The write is whole: nothing above changed the store.
+      // The write is whole: nothing above changed the store. A store that is full runs retention now, and only now.
+      if (room.reclaim) expire(id);
+      const before = existing === undefined ? 0 : bytesOf(draft);
       draft.feeds = feeds;
       if (events.length > 0) draft.writtenAt = at0;
       draft.events.push(...events);
@@ -351,6 +366,8 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       draft.nextTextSeq = textSeq;
       draft.eventBytes += eventBytes;
       draft.textBytes += textBytes;
+      totalBytes += bytesOf(draft) - before;
+      if (existing === undefined) join(draft);
       traces.set(id, draft);
       return { ok: true, value: { trace: id, written: events.length, duplicates, ...counts } };
     },
@@ -390,8 +407,10 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
     if (!trace.pinned && wanted !== null) {
       if (keystones().length >= caps.keystones) return full('keystones');
     }
-    const over = overCap(projected, trace.events.length + 1, factBytesOf(projected), trace.textBytes, trace);
-    if (over !== undefined) return full(over);
+    const checked = overCap(projected, trace.events.length + 1, factBytesOf(projected), trace.textBytes, trace);
+    if (checked.over !== undefined) return full(checked.over);
+    if (checked.reclaim) expire(trace.id);
+    totalBytes += added;
     trace.events.push(Object.freeze(event));
     trace.writes.set(event.write, seq);
     trace.nextSeq = seq + 1;
@@ -407,7 +426,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
     status: () => {
       const all = [...traces.values()];
       return answer(Object.freeze({
-        ...settings, traces: all.length, runs: runCount(), keystones: keystones().length,
+        ...settings, traces: all.length, runs: runs.size, keystones: keystones().length,
         redactions: all.reduce((sum, trace) => sum + trace.events.reduce((inner, event) => inner + (event.kind === 'reaction' ? 0 : event.redactions.homePath + event.redactions.email + event.redactions.phone + event.redactions.token), 0), 0),
         textDeletedTraces: all.filter(trace => trace.textDeleted).length,
         bytes: all.reduce((sum, trace) => sum + factBytesOf(trace), 0), textBytes: all.reduce((sum, trace) => sum + trace.textBytes, 0),
@@ -431,7 +450,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       const gone = traces.get(id);
       if (gone === undefined) return unknown();
       bury(gone);
-      traces.delete(id);
+      remove(id);
       return answer({ removed: 1 as const });
     },
     deleteText: id => {
@@ -448,6 +467,7 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
         if (trace.textDeleted) continue;
         trace.textDeleted = true;
         trace.texts.length = 0;
+        totalBytes -= trace.textBytes;
         trace.textBytes = 0;
         count += 1;
       }
@@ -457,6 +477,8 @@ export function createTraceStore(options: TraceStoreOptions = {}): TraceStore {
       const removed = traces.size;
       for (const trace of traces.values()) bury(trace);
       traces.clear();
+      totalBytes = 0;
+      runs.clear();
       return answer({ removed });
     },
     rawLines: id => {

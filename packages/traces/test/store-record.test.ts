@@ -382,3 +382,16 @@ test('the tombstones are bounded: past the cap the oldest go first, and what wen
   assert.deepEqual(store.feed.record(input({ session: 'sa' })), wrote({ trace: 't-sa', written: 1 }), 'the oldest tombstone went to make room');
   assert.deepEqual(store.feed.record(input({ session: 'sd' })), wrote({ trace: 't-sd', written: 0, skippedDeleted: 1 }));
 });
+
+test('a write that is refused changes nothing, also when the store is full of traces that retention could remove', () => {
+  const { store, time } = made({ caps: { storeBytes: 1500 } });
+  const old = recorded(store, { session: 'old' });
+  time.advance(40 * DAY);
+  const refused = store.feed.record(input({ session: 'big', calls: [call('1'), call('2'), call('3')] }));
+  assert.deepEqual(refused, { ok: false, code: 'GAUGE_TRACE_STORE_FULL', reason: 'store_bytes' });
+  assert.ok(store.person.readTrace(old).ok, 'the old trace is still there, since nothing was written');
+  const status = store.person.status();
+  assert.ok(status.ok && status.value.traces === 1);
+  assert.equal(store.feed.record(input({ session: 'small' })).ok, true);
+  assert.equal(store.person.readTrace(old).ok, false, 'a write that is made runs retention');
+});
