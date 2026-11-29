@@ -58,6 +58,11 @@ export class Tombstones {
     return false;
   }
 
+  /** True while a trace has lost write ids from its tombstones and nobody was told yet. */
+  wasLost(engine: string, trace: string): boolean {
+    return this.lost.has(Tombstones.name(engine, trace));
+  }
+
   /** True once for a trace that lost write ids from its tombstones, and then false: the person is told that its deletion did not hold. */
   takeLost(engine: string, trace: string): boolean {
     return this.lost.delete(Tombstones.name(engine, trace));

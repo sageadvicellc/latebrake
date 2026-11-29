@@ -568,8 +568,8 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
       const headerChanged = feeds.length !== draft.feeds.length || dropped.skippedLines !== draft.skippedLines || dropped.truncatedCalls !== draft.truncatedCalls || dropped.truncatedTools !== draft.truncatedTools;
       const counts = { updated, conflicting, skippedDeleted, orphanTools, truncatedCalls: trimmedCalls, truncatedTools: trimmedTools, skippedLines: input.skippedLines, off: false };
       // Nothing was written and there is no trace: no trace is made, and none is named.
-      if (events.length === 0 && replacements.size === 0 && existing === undefined) return { ok: true, value: { trace: null, written: 0, duplicates, ...counts, tombstoneLost: tombstones.takeLost(input.engine, id) } };
-      if (events.length === 0 && replacements.size === 0 && existing !== undefined && !headerChanged) return { ok: true, value: { trace: id, written: 0, duplicates, ...counts, tombstoneLost: tombstones.takeLost(input.engine, id) } };
+      if (events.length === 0 && replacements.size === 0 && existing === undefined) return { ok: true, value: { trace: null, written: 0, duplicates, ...counts, tombstoneLost: tombstones.wasLost(input.engine, id) } };
+      if (events.length === 0 && replacements.size === 0 && existing !== undefined && !headerChanged) return { ok: true, value: { trace: id, written: 0, duplicates, ...counts, tombstoneLost: tombstones.wasLost(input.engine, id) } };
 
       const projected: TraceState = { ...draft, feeds, ...dropped, eventBytes: draft.eventBytes + eventBytes, textBytes: draft.textBytes + textBytes };
       const room = overCap(projected, draft.events.length + events.length, factBytesOf(projected), projected.textBytes, existing);
@@ -601,7 +601,7 @@ function build(options: TraceStoreOptions, seams: TraceStoreSeams): TraceStore {
       totalBytes += bytesOf(draft) - before;
       if (existing === undefined) join(draft);
       traces.set(id, draft);
-      return { ok: true, value: { trace: id, written: events.length, duplicates, ...counts, tombstoneLost: tombstones.takeLost(input.engine, id) } };
+      return { ok: true, value: { trace: id, written: events.length, duplicates, ...counts, tombstoneLost: events.length > 0 || replacements.size > 0 ? tombstones.takeLost(input.engine, id) : tombstones.wasLost(input.engine, id) } };
   }
 
   const feed = {

@@ -639,8 +639,8 @@ test('one trace with more write ids than the whole cap keeps the newest ones, an
   recorded(store, { calls: ['1', '2', '3', '4', '5'].map(key => call(key)) });
   assert.deepEqual(store.person.deleteTrace('t-session-1'), { ok: true, value: { removed: 1, tombstonesDropped: 2, tombstonesDroppedTraces: ['t-session-1'] } });
   assert.deepEqual(store.feed.record(input({ calls: ['5'].map(key => call(key)) })), wrote({ trace: null, skippedDeleted: 1, tombstoneLost: true }), 'the newest is kept');
-  assert.deepEqual(store.feed.record(input({ calls: ['3', '4'].map(key => call(key)) })), wrote({ trace: null, skippedDeleted: 2 }));
-  assert.deepEqual(store.feed.record(input({ calls: ['1', '2'].map(key => call(key)) })), wrote({ trace: 't-session-1', written: 2 }), 'the oldest could not be kept');
+  assert.deepEqual(store.feed.record(input({ calls: ['3', '4'].map(key => call(key)) })), wrote({ trace: null, skippedDeleted: 2, tombstoneLost: true }), 'a record that writes nothing keeps the notice');
+  assert.deepEqual(store.feed.record(input({ calls: ['1', '2'].map(key => call(key)) })), wrote({ trace: 't-session-1', written: 2, tombstoneLost: true }), 'the oldest could not be kept');
 });
 
 test('a clear that has to drop tombstones adds up what it dropped', () => {
@@ -816,4 +816,17 @@ test('a record that has lost lines and no calls writes nothing and says how many
   const { store } = made();
   assert.deepEqual(store.feed.record(input({ calls: [], tools: [], skippedLines: 7 })), wrote({ trace: null, skippedLines: 7 }));
   assert.deepEqual(store.person.listTraces({}), { ok: true, value: { traces: [], next: null } });
+});
+
+test('a record that writes nothing does not spend the notice that tombstones were dropped: the next record that writes says it once', () => {
+  const { store } = made({ caps: { tombstones: 3 } });
+  for (const session of ['sa', 'sb']) recorded(store, { session, calls: [call('1'), call('2')] });
+  store.person.deleteTrace('t-sa');
+  store.person.deleteTrace('t-sb');
+  // Nothing of sb is written: its tombstones are whole. Nothing of sa that is written is new either, so call 1 and 2 are written, and the notice is for the write.
+  assert.deepEqual(store.feed.record(input({ session: 'sb', calls: [call('1')] })), wrote({ trace: null, skippedDeleted: 1 }));
+  assert.deepEqual(store.feed.record(input({ session: 'sa', calls: [] })), wrote({ trace: null, tombstoneLost: true }), 'a record with no calls tells it and keeps it');
+  assert.deepEqual(store.feed.record(input({ session: 'sa', calls: [] })), wrote({ trace: null, tombstoneLost: true }));
+  assert.deepEqual(store.feed.record(input({ session: 'sa', calls: [call('1')] })), wrote({ trace: 't-sa', written: 1, tombstoneLost: true }));
+  assert.deepEqual(store.feed.record(input({ session: 'sa', calls: [call('1'), call('2')] })), wrote({ trace: 't-sa', written: 1, duplicates: 1 }));
 });
