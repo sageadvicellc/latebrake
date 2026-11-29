@@ -319,3 +319,14 @@ test('a complete call that differs is never filled in part: nothing of it is wri
   assert.deepEqual(store.feed.record(input({ calls: [call('c1', { model: known('test-model'), tokens: withOutput(11) })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
   assert.deepEqual(value(store.person.readTrace('t-session-1')).calls[0]?.model, gap('not_in_feed'));
 });
+
+test('D3: a skewed end is growth only when the tokens and the reply grow, and the prompt is not smaller', () => {
+  const stored = () => call('c1', { outcome: gap('not_reported'), endedAt: known(START + 5000), tokens: withOutput(10), response: known('start'), prompt: known('a prompt of some size') });
+  const back = (over: Parameters<typeof call>[1]) => call('c1', { endedAt: known(START + 4000), prompt: known('a prompt of some size'), ...over });
+  const sameTokens = made();
+  recorded(sameTokens.store, { calls: [stored()] });
+  assert.deepEqual(sameTokens.store.feed.record(input({ calls: [back({ tokens: withOutput(10), response: known('start and more of it') })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+  const smallPrompt = made();
+  recorded(smallPrompt.store, { calls: [stored()] });
+  assert.deepEqual(smallPrompt.store.feed.record(input({ calls: [back({ tokens: withOutput(25), response: known('start and more of it'), prompt: known('a prompt') })] })), wrote({ trace: 't-session-1', conflicting: 1 }));
+});

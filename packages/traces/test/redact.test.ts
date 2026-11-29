@@ -512,3 +512,17 @@ test('a text of 16 MiB that is made of the shapes of a URL credential is read in
     assert.ok(Date.now() - started < 5_000, `${shape} took ${Date.now() - started} ms`);
   }
 });
+
+test('a credential that ends just past the edge of a piece is replaced once, in a text of three pieces, and the replacements before it do not move the edges', () => {
+  const edge = 1024 * 1024;
+  const url = 'https://deploy-bot:hunter2pass@git.example.invalid/repo';
+  const filler = '#!'.repeat(edge);
+  for (const before of [60, 30, 10, 1]) {
+    const text = `${filler.slice(0, edge - before)}${url}${filler.slice(0, 2 * edge + 200)}`;
+    const expected = `${filler.slice(0, edge - before)}https://[redacted]@git.example.invalid/repo${filler.slice(0, 2 * edge + 200)}`;
+    assert.equal(run(text).text, expected, `at ${before}`);
+  }
+  const unit = 'http://user:longpassword12345@h.example.invalid/x ';
+  const body = unit.repeat(Math.ceil((2 * edge) / unit.length));
+  assert.equal(run(body).text, 'http://[redacted]@h.example.invalid/x '.repeat(Math.ceil((2 * edge) / unit.length)).replace(/ $/, ' '));
+});
